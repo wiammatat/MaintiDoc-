@@ -71,6 +71,8 @@ def _error(e: ApiError, session: dict) -> str:
         return notice("ko", "Session expirée : reconnectez-vous.")
     if e.status == 503:
         return notice("warn", f"{e} L'onglet « Recherche documentaire » reste utilisable.")
+    if e.status == 429:   # quota par minute atteint (api/quotas.py) : le message indique le délai
+        return notice("warn", str(e))
     return notice("ko", str(e))
 
 

@@ -6,7 +6,8 @@ Sécurité (section 9 du sujet) :
 - authentification par jeton JWT, groupes relus côté serveur à chaque requête ;
 - filtrage par groupe avant la récupération (recherche), puis à l'ouverture des fichiers ;
 - un fichier interdit et un fichier inexistant donnent la même réponse (404) : on ne révèle pas son existence ;
-- journalisation de métadonnées seulement (route, utilisateur, statut, durée), jamais du texte des questions.
+- journalisation de métadonnées seulement (route, utilisateur, statut, durée), jamais du texte des questions ;
+- quotas par utilisateur et par minute (api/quotas.py) : 429 au-delà.
 """
 
 import io
@@ -23,6 +24,7 @@ from fastapi.security import OAuth2PasswordRequestForm
 from PIL import Image, UnidentifiedImageError
 
 from api.auth import create_token, current_user
+from api.quotas import LIMITER
 from api.schemas import AgentResponse, ApprovalRequest, Evidence, Me, SearchResponse, Token
 from common.access import User, authenticate, can_access
 from common.config import get_settings
@@ -60,6 +62,22 @@ def authenticated(request: Request, user: User = Depends(current_user)) -> User:
 
 
 CurrentUser = Annotated[User, Depends(authenticated)]
+
+
+def model_quota(user: CurrentUser) -> User:
+    LIMITER.hit(f"modele:{user.user_id}", get_settings().quota_model_per_minute,
+                "Trop de questions au modèle en une minute.")
+    return user
+
+
+def search_quota(user: CurrentUser) -> User:
+    LIMITER.hit(f"recherche:{user.user_id}", get_settings().quota_search_per_minute,
+                "Trop de recherches en une minute.")
+    return user
+
+
+ModelUser = Annotated[User, Depends(model_quota)]       # /ask, /agent
+SearchUser = Annotated[User, Depends(search_quota)]     # /search
 
 
 # --------------------------------------------------------------------------- dépendances remplaçables (tests)
@@ -150,6 +168,9 @@ def health() -> dict:
 
 @app.post("/auth/token", response_model=Token)
 def login(form: Annotated[OAuth2PasswordRequestForm, Depends()]) -> Token:
+    # Quota par identifiant, compté avant la vérification : l'essai de mots de passe en rafale est freiné.
+    LIMITER.hit(f"connexion:{form.username.strip().lower()}", get_settings().quota_login_per_minute,
+                "Trop de tentatives de connexion pour cet identifiant.")
     user = authenticate(form.username, form.password)
     if user is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Identifiant ou mot de passe incorrect",
@@ -164,7 +185,7 @@ def me(user: CurrentUser) -> Me:
 
 
 @app.post("/search", response_model=SearchResponse)
-async def search_route(user: CurrentUser, question: Annotated[str, Form()],
+async def search_route(user: SearchUser, question: Annotated[str, Form()],
                        photo: Annotated[UploadFile | None, File()] = None,
                        search_fn: Callable[..., SearchResult] = Depends(get_search_fn)) -> SearchResponse:
     """RAG multimodal : preuves citables (passages, tableaux, figures, pages) accessibles à l'utilisateur."""
@@ -175,7 +196,7 @@ async def search_route(user: CurrentUser, question: Annotated[str, Form()],
 
 
 @app.post("/ask", response_model=Answer)
-async def ask_route(user: CurrentUser, question: Annotated[str, Form()],
+async def ask_route(user: ModelUser, question: Annotated[str, Form()],
                     photo: Annotated[UploadFile | None, File()] = None,
                     vlm: VLM = Depends(get_vlm),
                     search_fn: Callable[..., SearchResult] = Depends(get_search_fn)) -> Answer:
@@ -264,7 +285,7 @@ def _photo_b64(photo: UploadFile | None) -> str | None:
 
 
 @app.post("/agent", response_model=AgentResponse)
-def agent_route(request: Request, user: CurrentUser, question: Annotated[str, Form()],
+def agent_route(request: Request, user: ModelUser, question: Annotated[str, Form()],
                 photo: Annotated[UploadFile | None, File()] = None, vlm: VLM = Depends(get_vlm),
                 mcp: MCPClient = Depends(get_mcp),
                 search_fn: Callable[..., SearchResult] = Depends(get_search_fn)) -> AgentResponse:

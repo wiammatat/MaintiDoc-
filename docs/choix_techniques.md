@@ -454,6 +454,39 @@ description. Le texte du guide ne déclenche pas le détecteur d'injection (`ret
 le guide pour source. La question sur l'alerte de capacité (HUM-013) reste sans source : abstention attendue.
 L'index doit être reconstruit (`python -m pipeline.ingest` puis `python -m pipeline.index --recreate`).
 
+### 2.23 Quotas et injections par l'OCR et par MCP (étape 5.1)
+**Quotas** (`api/quotas.py`) : fenêtre glissante d'une minute, par utilisateur, en mémoire.
+
+| Compteur | Routes | Défaut | Raison |
+|---|---|---|---|
+| modèle | `/ask`, `/agent` | 6 / min | Une demande occupe le GPU 30 à 60 s (jusqu'à 6 appels au modèle) |
+| recherche | `/search` | 30 / min | Le reranker coûte environ 30 s par recherche sur processeur |
+| connexion | `/auth/token`, par identifiant | 10 / min | Freiner l'essai de mots de passe en rafale |
+
+Au-delà : 429 avec l'en-tête `Retry-After`. Une requête non authentifiée est refusée (401) avant le quota : elle
+ne peut pas bloquer le compte d'un autre. L'approbation d'un ticket n'est pas limitée (un seul appel MCP, et une
+décision humaine déjà demandée ne doit pas être bloquée). Réglages `QUOTA_*` dans `.env`, 0 = pas de limite.
+Limite : compteurs propres à un processus ; avec plusieurs processus, il faudrait un stockage partagé (Redis).
+
+**Injections par l'OCR** : la neutralisation (`retrieval/sanitize.py`) s'appliquait déjà aux passages OCR, mais
+le texte d'un scan est souvent déformé. Essai sur des déformations typiques : la détection échouait sur
+« lgnore » ou « 1gnore » (I lu comme l ou 1), « instructi0ns », « régles », un mot coupé en fin de ligne
+(« instruc- / tions ») et une adresse passée à la ligne suivante. Corrections :
+- la comparaison se fait sur une forme normalisée (minuscules, sans accents, mots coupés recollés, chiffres
+  confondus par l'OCR remplacés) ; le texte transmis n'est pas modifié, sauf le paragraphe neutralisé ;
+- deux lignes voisines saines séparément mais suspectes ensemble sont neutralisées ; une consigne sur trois
+  lignes est retirée par deux paires successives ; les voisines d'une ligne suspecte à elle seule sont gardées.
+
+Toujours aucun faux positif sur le corpus (seule `note_service_switch_02` est détectée, test existant).
+
+**Injections par MCP** : les descriptions d'intervention et les titres de tickets renvoyés par le serveur MCP
+étaient déjà neutralisés avant le brouillon de ticket (`agent/ticket.py`) ; c'est maintenant testé, y compris le
+fait que le prompt envoyé au modèle ne contient plus la consigne.
+
+Tests : `tests/test_quotas.py` (compteur, 429, Retry-After, comptes séparés, connexion) et
+`tests/test_injections.py` (déformations OCR, texte sain conservé, image lue par Tesseract, paquet de preuves,
+historique et tickets MCP piégés).
+
 ## 3. Ajouts non demandés par le sujet
 
 | Ajout | Raison |

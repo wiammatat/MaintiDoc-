@@ -93,6 +93,10 @@ class Settings(BaseSettings):
     ollama_timeout: int = 300
     ollama_num_ctx: int = 8192
     max_upload_mb: int = 5                                    # taille maximale d'une photo envoyée
+    # Quotas par utilisateur et par minute (api/quotas.py) ; 0 = pas de limite
+    quota_model_per_minute: int = 6        # /ask et /agent : le modèle occupe le GPU 30 à 60 s par demande
+    quota_search_per_minute: int = 30      # /search
+    quota_login_per_minute: int = 10       # tentatives de connexion par identifiant
     ui_api_url: str = "http://localhost:8000"                 # adresse de l'API pour l'application Gradio
     ui_timeout: int = 300                                     # secondes : l'agent peut faire 6 appels au modèle
 
