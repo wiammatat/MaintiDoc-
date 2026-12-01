@@ -281,4 +281,4 @@ def build_ui() -> gr.Blocks:
 
 if __name__ == "__main__":
     # 127.0.0.1 : pas d'exposition sur le réseau ; share=False : pas de lien public Gradio.
-    build_ui().queue().launch(server_name="127.0.0.1", server_port=7860, share=False)
+    build_ui().queue().launch(server_name=get_settings().ui_host, server_port=7860, share=False)

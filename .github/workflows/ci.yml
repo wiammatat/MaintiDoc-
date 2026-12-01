@@ -1,0 +1,100 @@
+# Intégration continue de MaintiDoc (étape 5.4 de la feuille de route : tests, sécurité, détection de secrets).
+#
+# - tests   : toute la suite pytest sur une machine neuve (OCR français, base MCP et ingestion régénérées) ;
+#             restent ignorés les tests qui demandent l'index vectoriel (≈ 5 Go de modèles) ou Docker.
+# - secrets : recherche de secrets dans tout l'historique Git (gitleaks).
+# - image   : validation du docker-compose et construction de l'image de l'application.
+#
+# Les secrets de connexion des tests sont générés pour chaque exécution : aucun secret n'est stocké dans GitHub.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      STORAGE_BACKEND: local
+      VLM_BACKEND: disabled
+      TESSERACT_CMD: tesseract
+      TESSDATA_PREFIX: /usr/share/tesseract-ocr/5/tessdata
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11.9"
+          cache: pip
+          cache-dependency-path: requirements.lock
+
+      - name: Tesseract (français)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-fra
+
+      - name: Dépendances (versions figées, PyTorch CPU, sans les paquets Windows)
+        run: |
+          grep -v -E "^(pywin32|pywinpty)==" requirements.lock > /tmp/requirements.txt
+          pip install --extra-index-url https://download.pytorch.org/whl/cpu -r /tmp/requirements.txt
+
+      - name: Secrets de test générés pour cette exécution
+        run: |
+          for name in JWT_SECRET APPROVAL_SECRET; do
+            value=$(python -c "import secrets; print(secrets.token_urlsafe(48))")
+            echo "::add-mask::$value"
+            echo "$name=$value" >> "$GITHUB_ENV"
+          done
+
+      - name: Données dérivées (base MCP, ingestion sans MinIO ni PostgreSQL)
+        run: |
+          python scripts/generate_corpus.py --mcp-only
+          python -m pipeline.ingest --no-store
+
+      - name: Cohérence du jeu d'évaluation
+        run: python -m eval.scenarios --check
+
+      - name: Tests
+        run: python -m pytest -q -rs
+
+  secrets:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0          # tout l'historique : un secret supprimé reste dans les anciens commits
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validation du docker-compose
+        run: |
+          cp .env.example .env
+          docker compose --profile app config --quiet
+
+      - name: Construction de l'image de l'application
+        run: docker build -t maintidoc/app:ci .
+
+      - name: L'image démarre (imports, OCR français, utilisateur sans droits)
+        run: |
+          docker run --rm maintidoc/app:ci python -c "import api.main, ui.app; print('imports ok')"
+          docker run --rm maintidoc/app:ci tesseract --list-langs | grep -x fra
+          test "$(docker run --rm maintidoc/app:ci id -u)" = "1000"

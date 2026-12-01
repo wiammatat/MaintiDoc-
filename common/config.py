@@ -4,7 +4,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import SecretStr
+from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -98,7 +98,15 @@ class Settings(BaseSettings):
     quota_search_per_minute: int = 30      # /search
     quota_login_per_minute: int = 10       # tentatives de connexion par identifiant
     ui_api_url: str = "http://localhost:8000"                 # adresse de l'API pour l'application Gradio
+    ui_host: str = "127.0.0.1"   # 0.0.0.0 seulement dans un conteneur (port publié sur 127.0.0.1 côté hôte)
     ui_timeout: int = 300                                     # secondes : l'agent peut faire 6 appels au modèle
+
+    @field_validator("qdrant_path", mode="before")
+    @classmethod
+    def _empty_path_is_none(cls, v):
+        # QDRANT_PATH= (vide) signifie « pas de Qdrant embarqué » : utile dans Docker Compose pour annuler la
+        # valeur d'un .env en profil léger. Sans cela, Path("") vaudrait « . » (dossier courant).
+        return None if isinstance(v, str) and not v.strip() else v
 
     @property
     def corpus_dir(self) -> Path:

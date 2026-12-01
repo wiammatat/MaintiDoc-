@@ -1,0 +1,24 @@
+# Jamais dans l'image : secrets (passés au démarrage par env_file), environnements, données lourdes ou générées.
+.env
+*.key
+*.pem
+.git
+.venv
+venv
+__pycache__
+*.py[cod]
+.pytest_cache
+volumes
+models
+mlruns
+mlartifacts
+data/qdrant
+data/processed
+data/mcp/*.db
+eval/results
+notebooks
+dist
+Data_du_prof
+docs/*.pdf
+.vscode
+.idea

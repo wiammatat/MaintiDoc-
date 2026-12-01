@@ -1,6 +1,13 @@
-# Services d'infrastructure de MaintiDoc.
-# Les services applicatifs (api, ui, vlm, mcp_server) seront ajoutés aux étapes suivantes.
-# Lancement : docker compose up -d
+# MaintiDoc : infrastructure (qdrant, postgres, minio, mlflow) et application (api, ui).
+#
+#   docker compose up -d                       # infrastructure seule (scripts et API lancés depuis le .venv)
+#   docker compose --profile app up -d         # infrastructure + application (api, ui) en conteneurs
+#
+# Le serveur MCP tourne dans le conteneur de l'API, en sous-processus (transport stdio du SDK MCP) : processus
+# séparé, droits vérifiés à chaque appel, base data/mcp/maintenance.db.
+# Le modèle vision-langage n'est pas conteneurisé : Ollama tourne sur le PC équipé du GPU, joint par
+# host.docker.internal (VLM_BACKEND=ollama dans .env). Sans GPU : VLM_BACKEND=disabled, onglet Recherche seul.
+# Ports de l'application publiés sur 127.0.0.1 uniquement : rien n'est exposé sur le réseau.
 
 services:
   qdrant:
@@ -32,3 +39,53 @@ services:
     command: mlflow server --host 0.0.0.0 --port 5000 --backend-store-uri sqlite:///mlflow/mlflow.db --artifacts-destination /mlflow/artifacts
     ports: ["5000:5000"]
     volumes: ["./volumes/mlflow:/mlflow"]
+
+  # --- Application (même image pour l'API et l'interface)
+  api:
+    profiles: ["app"]
+    build: .
+    image: maintidoc/app:0.1
+    command: ["uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    env_file: .env
+    environment:                       # adresses vues depuis le réseau Docker (priment sur .env)
+      STORAGE_BACKEND: docker
+      QDRANT_URL: http://qdrant:6333
+      QDRANT_PATH: ""                  # pas de Qdrant embarqué, même si .env est en profil léger
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      S3_ENDPOINT: http://minio:9000
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      OLLAMA_URL: ${OLLAMA_URL_DOCKER:-http://host.docker.internal:11434}
+      DEVICE: cpu
+      RERANKER_DEVICE: cpu             # image sans CUDA
+      TESSERACT_CMD: tesseract         # chemins Linux, à la place de ceux d'un .env Windows
+      TESSDATA_PREFIX: /usr/share/tesseract-ocr/5/tessdata
+      HF_HOME: /models/hf
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    volumes:
+      - ./data:/app/data               # corpus, utilisateurs, base MCP (tickets, journal d'audit)
+      - ${HF_CACHE_HOST:-hf-cache}:/models/hf   # modèles BGE-M3, CLIP, reranker (~5 Go, téléchargés une fois)
+    ports: ["127.0.0.1:8000:8000"]
+    depends_on: [qdrant, postgres, minio]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+
+  ui:
+    profiles: ["app"]
+    build: .
+    image: maintidoc/app:0.1
+    command: ["python", "-m", "ui.app"]
+    environment:
+      UI_API_URL: http://api:8000
+      UI_HOST: 0.0.0.0                 # dans le conteneur ; publié sur 127.0.0.1 côté hôte
+    ports: ["127.0.0.1:7860:7860"]
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  hf-cache:

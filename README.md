@@ -282,6 +282,23 @@ python -m pytest -q                 # les tests Docker ne sont plus ignorés
 | MinIO (API S3) | http://localhost:9000 (console : http://localhost:9001) |
 | MLflow | http://localhost:5000 |
 
+### Application en conteneurs (API, interface et serveur MCP)
+
+```powershell
+docker compose --profile app build        # première fois : ~10 min, image ~4 Go (PyTorch CPU)
+docker compose --profile app up -d        # infrastructure + API (http://127.0.0.1:8000) + interface (http://127.0.0.1:7860)
+docker compose logs -f api                # suivre le démarrage (1er lancement : téléchargement des modèles, ~5 Go)
+docker compose --profile app down         # tout arrêter (les données restent dans volumes/ et data/)
+```
+
+- Arrêter d'abord l'API et l'interface lancées depuis le `.venv` : mêmes ports.
+- L'index doit exister (ingestion et indexation lancées depuis le `.venv`, comme ci-dessus) : les conteneurs
+  utilisent les mêmes Qdrant, PostgreSQL et MinIO.
+- Le serveur MCP tourne dans le conteneur de l'API (sous-processus, transport stdio).
+- Le modèle vision-langage reste dans Ollama, sur le PC : `VLM_BACKEND=ollama` dans `.env`. Si le conteneur ne
+  le joint pas, lancer Ollama avec `OLLAMA_HOST=0.0.0.0` (réseau privé uniquement).
+- Pour réutiliser les modèles déjà téléchargés : `HF_CACHE_HOST=C:/Users/<vous>/.cache/huggingface` dans `.env`.
+
 ### Qwen sur un autre PC du réseau local
 
 Si l'API tourne sur un PC sans GPU et Qwen sur le PC équipé de la carte NVIDIA :
@@ -348,6 +365,14 @@ L'agent (`agent/graph.py`, LangGraph) appelle le serveur MCP de maintenance (`mc
 stdio : `get_equipment_history`, `get_open_tickets`, `create_ticket`. Le serveur vérifie les droits à chaque appel ;
 `create_ticket` exige un jeton d'approbation lié à l'utilisateur et au contenu exact du ticket. Chaque appel est
 journalisé (`python scripts/audit_mcp.py`).
+
+## Intégration continue
+
+À chaque push sur `main`, GitHub Actions (`.github/workflows/ci.yml`) lance les tests sur une machine neuve,
+cherche des secrets dans l'historique (gitleaks) et construit l'image Docker. Résultats : onglet **Actions** du
+dépôt GitHub.
+
+---
 
 ## Documentation
 - [Sujet du projet](docs/sujet_projet.pdf)

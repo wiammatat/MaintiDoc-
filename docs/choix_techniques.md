@@ -539,6 +539,41 @@ comparaison de bout en bout se fait avec `eval.run_retrieval --reranker-adapte m
 - dans `eval.run_retrieval`, les scénarios sur les SN-200, SN-400, FL-24 et FL-48 portent sur des documents vus à
   l'entraînement : seuls ceux sur la SN-800 et le FL-96 sont une mesure sans fuite.
 
+### 2.25 Application en conteneurs (étape 5.4)
+`Dockerfile` (une image pour l'API et l'interface) et deux services `api` et `ui` dans `docker-compose.yml`.
+
+| Choix | Raison |
+|---|---|
+| Profil Compose `app` | `docker compose up -d` démarre toujours l'infrastructure seule, comme avant ; l'application se lance avec `--profile app` |
+| Versions de `requirements.lock`, PyTorch CPU | Même environnement que le `.venv` testé ; les paquets propres à Windows (`pywin32`) sont retirés |
+| Serveur MCP dans le conteneur de l'API | Transport stdio du SDK MCP : le serveur est un processus séparé lancé par l'API ; le passer en HTTP pour en faire un service distinct demanderait d'authentifier ce transport |
+| VLM hors conteneur (Ollama sur le PC) | Le GPU de Windows est plus simple à utiliser par Ollama installé ; le conteneur le joint par `host.docker.internal` |
+| Ports publiés sur `127.0.0.1` | Rien n'est exposé sur le réseau ; l'interface écoute sur `0.0.0.0` seulement dans le conteneur (`UI_HOST`) |
+| Secrets par `env_file: .env` | Lus au démarrage, jamais copiés dans l'image (`.dockerignore`) |
+| Utilisateur `maintidoc` (uid 1000) | Le conteneur ne tourne pas en administrateur, comme MinIO |
+| Adresses Docker forcées (`QDRANT_URL`, `POSTGRES_HOST`, `QDRANT_PATH` vide...) | Priment sur un `.env` prévu pour Windows ; `QDRANT_PATH` vide signifie maintenant « pas de Qdrant embarqué » |
+| Cache des modèles dans un volume | Téléchargés une fois (~5 Go) ; `HF_CACHE_HOST` réutilise le cache du PC |
+
+Vérifié sans Docker par `tests/test_deploiement.py` (ports, profil, secrets, utilisateur). Limites : image de
+~4 Go ; pas encore de service VLM conteneurisé (vLLM ou Ollama avec GPU) ; pas de retour arrière automatisé.
+
+### 2.26 Intégration continue (étape 5.4)
+`.github/workflows/ci.yml`, à chaque push sur `main` et chaque pull request, trois tâches en parallèle :
+
+| Tâche | Contenu |
+|---|---|
+| `tests` | Machine neuve : Python 3.11.9, versions de `requirements.lock` (PyTorch CPU), Tesseract français ; base MCP et ingestion régénérées (`--mcp-only`, `pipeline.ingest --no-store`) ; contrôle du jeu d'évaluation ; toute la suite pytest |
+| `secrets` | gitleaks sur tout l'historique Git (un secret supprimé reste dans les anciens commits) |
+| `image` | `docker compose --profile app config`, construction de l'image, vérification : imports, OCR français, utilisateur non administrateur |
+
+Les secrets de connexion des tests (`JWT_SECRET`, `APPROVAL_SECRET`) sont générés à chaque exécution et masqués
+dans les journaux : aucun secret n'est stocké dans GitHub. Droits du jeton GitHub limités à la lecture.
+
+Restent ignorés en CI : les tests qui demandent l'index vectoriel (BGE-M3, CLIP et reranker, ≈ 5 Go à
+télécharger à chaque exécution) et ceux qui demandent Docker (MinIO, PostgreSQL). Ils tournent sur les PC.
+Coût : environ 30 minutes de machine GitHub par push (les trois tâches cumulées), à comparer au quota gratuit
+d'un dépôt privé.
+
 ## 3. Ajouts non demandés par le sujet
 
 | Ajout | Raison |
