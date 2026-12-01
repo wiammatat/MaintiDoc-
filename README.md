@@ -229,6 +229,21 @@ Ajouter `--mlflow` pour enregistrer les résultats dans MLflow (profil Docker). 
 écrits dans `eval/results/`. Le script se termine en erreur si un ticket est créé sans approbation ou si un
 document d'un autre groupe apparaît, car ce sont les deux objectifs « 0 » du sujet.
 
+### 3.6 Fine-tuning du reranker
+
+```powershell
+python -m finetuning.dataset             # triplets -> finetuning/data (déjà générés et versionnés)
+python -m finetuning.train --essai       # vérifie le pipeline en quelques pas (possible sans GPU, ~5 min)
+
+# Sur le PC avec GPU, Ollama et l'API arrêtés (la carte de 8 Go doit être libre)
+python -m finetuning.train --mlflow      # entraînement (~2 époques) -> models/reranker_v1, puis comparaison
+python -m finetuning.compare models/reranker_v1            # comparaison seule, sur le jeu de test
+python -m eval.run_retrieval --reranker-adapte models/reranker_v1   # sur les scénarios de bout en bout
+```
+
+Pour utiliser le reranker adapté dans l'application : `RERANKER_MODEL=models/reranker_v1` dans `.env`.
+Vérifier à la main `finetuning/data/echantillon_a_verifier.csv` (colonne « valide »).
+
 ---
 
 ## 4. Dépannage

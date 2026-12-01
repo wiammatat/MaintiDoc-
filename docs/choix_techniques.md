@@ -487,6 +487,58 @@ Tests : `tests/test_quotas.py` (compteur, 429, Retry-After, comptes séparés, c
 `tests/test_injections.py` (déformations OCR, texte sain conservé, image lue par Tesseract, paquet de preuves,
 historique et tickets MCP piégés).
 
+### 2.24 Fine-tuning du reranker (partie 2 de la feuille de route)
+**Données (2.1)** : `finetuning/dataset.py` écrit des questions à partir du contenu du générateur du corpus
+(`scripts/corpus_content.py`) et retrouve chaque passage dans les éléments réellement indexés. Le corpus étant
+synthétique, le bon passage est connu par construction. Les négatifs difficiles suivent des règles vérifiables,
+jamais un passage du même modèle qui pourrait aussi répondre :
+
+| Type de question | Positif | Négatifs difficiles |
+|---|---|---|
+| Alarme (6 formulations par code et par modèle) | Ligne du code dans le tableau du modèle | Même code chez un autre modèle de la famille ; autre moitié du tableau ; code jumeau de l'autre famille (E01 / F01) |
+| Seuil d'alarme | Seuil du modèle dans son manuel | Seuil d'un autre modèle (55 / 60 / 65 °C) |
+| Caractéristique | Fiche et présentation du modèle | Fiche et présentation d'un autre modèle, sauf s'il a la même valeur |
+| Voyant | Tableau des voyants du modèle | Tableaux des voyants de l'autre famille (même disposition, autre sens) |
+| Mise sous tension, arrêt | Passage du manuel | Même passage de l'autre famille |
+| Procédure, outillage | Étapes ou tableau de la procédure | Autres procédures de la famille |
+
+Nuance assumée pour les alarmes : le tableau d'un autre modèle de la même famille donne le même sens au code ;
+il est traité comme négatif parce que la question nomme un modèle et que le projet ne doit pas mélanger les
+modèles (les seuils diffèrent). Le seuil E03 de la SN-400 est exclu : la note de service le modifie.
+Un échantillon de 60 triplets est exporté pour vérification à la main (`echantillon_a_verifier.csv`).
+
+**Séparation (2.2), par document** : test = documents de la SN-800, du FL-96 et des procédures PRC-B05 et
+PRC-S05, jamais vus à l'entraînement, ni comme positifs ni comme négatifs. Validation = 15 % du reste, tirée par
+groupe de questions (les reformulations d'une même question restent ensemble).
+
+| Jeu | Questions | Triplets |
+|---|---|---|
+| Entraînement | 283 | 790 |
+| Validation | 41 | 116 |
+| Test (tous les négatifs) | 158 | 844 |
+
+906 triplets pour l'entraînement et la validation : dans la cible de 800 à 1 500 de la feuille de route.
+
+**Entraînement (2.3)** : `finetuning/train.py`, sentence-transformers (`CrossEncoderTrainer`), perte
+`BinaryCrossEntropyLoss` sur des paires (question, passage, 1 ou 0), positifs pondérés par le nombre de négatifs.
+Taux d'apprentissage bas (1e-5) et 2 époques, pour ajuster sans faire oublier : le modèle d'origine est déjà bon.
+Mémoire : avec Adam, les 568 M de paramètres dépasseraient la carte de 8 Go ; la table des mots (250 000 mots,
+près de la moitié du modèle) est figée et l'optimiseur est Adafactor (312 M de paramètres entraînés). Validation
+à chaque époque ; paramètres, courbes et résultats dans MLflow (expérience `maintidoc-finetuning-reranker`).
+Essai du pipeline sur le PC sans GPU : 4 pas en 4 min 18 s, perte calculée, sans erreur.
+
+**Comparaison (2.4)** : `finetuning/compare.py` classe, pour chaque question du test, ses positifs et tous ses
+négatifs, avec le reranker d'origine puis le reranker adapté (Top-1, nDCG@5, MRR@10, par type de question). La
+comparaison de bout en bout se fait avec `eval.run_retrieval --reranker-adapte models/reranker_v1`.
+
+**Limites, à dire avec les résultats** :
+- le reranker d'origine atteint déjà un MRR@10 de 0,98 sur les scénarios : la marge est faible, et un gain nul
+  ou négatif sera rapporté tel quel ;
+- questions écrites à partir de modèles de phrases : un gain peut venir de la forme des questions plutôt que du
+  métier ; les scénarios écrits à la main (HUM) servent de contrôle ;
+- dans `eval.run_retrieval`, les scénarios sur les SN-200, SN-400, FL-24 et FL-48 portent sur des documents vus à
+  l'entraînement : seuls ceux sur la SN-800 et le FL-96 sont une mesure sans fuite.
+
 ## 3. Ajouts non demandés par le sujet
 
 | Ajout | Raison |

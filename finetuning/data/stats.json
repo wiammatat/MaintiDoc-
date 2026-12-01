@@ -1,0 +1,39 @@
+{
+  "version": "v1",
+  "splits": {
+    "train": {
+      "questions": 283,
+      "triplets": 790,
+      "par_type": {
+        "alarme": 210,
+        "seuil": 6,
+        "caracteristique": 13,
+        "voyant": 26,
+        "mise_sous_tension": 8,
+        "procedure": 20
+      }
+    },
+    "val": {
+      "questions": 41,
+      "triplets": 116,
+      "par_type": {
+        "alarme": 30,
+        "procedure": 4,
+        "caracteristique": 1,
+        "voyant": 6
+      }
+    },
+    "test": {
+      "questions": 158,
+      "triplets": 844,
+      "par_type": {
+        "alarme": 120,
+        "seuil": 4,
+        "caracteristique": 8,
+        "voyant": 16,
+        "mise_sous_tension": 4,
+        "procedure": 6
+      }
+    }
+  }
+}
