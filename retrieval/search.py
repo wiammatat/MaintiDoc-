@@ -18,6 +18,7 @@ from indexing.embeddings import embed_images, embed_texts_for_images
 from indexing.text_index import search_text
 from indexing.visual_index import search_visual
 from retrieval.fusion import RRF_WEIGHTS, Hit, reciprocal_rank_fusion
+from retrieval.recency import latest_note
 from retrieval.reranker import rerank
 
 
@@ -48,6 +49,11 @@ def search(user: User, question: str, image: Image.Image | None = None, *, filte
     }
     if image is not None:
         ranked["image_par_photo"] = search_visual(embed_images([image])[0], groups, filters, k_image)
+    # « La dernière note de service » : la note la plus récente que l'utilisateur peut lire, choisie par sa date
+    # d'effet (métadonnées), recherchée en plus ; ses passages passent ensuite en tête (retrieval/recency.py).
+    latest = latest_note(user, question, filters)
+    if latest:
+        ranked["date"] = search_text(question, groups, {**(filters or {}), "document_id": latest}, k_text)
 
     # Défense en profondeur : on ne garde que ce que l'utilisateur a le droit de voir.
     fused = [h for h in reciprocal_rank_fusion(ranked, weights=RRF_WEIGHTS)
@@ -56,7 +62,11 @@ def search(user: User, question: str, image: Image.Image | None = None, *, filte
     passages = [h for h in fused if h.payload.get("text")]
     if reranker:
         n = s.rerank_candidates if rerank_candidates is None else rerank_candidates
-        passages = rerank(question, passages[:n] if n else passages,
-                          s.reranker_model if reranker == "default" else reranker)
+        candidates = passages[:n] if n else passages
+        if latest:   # la note demandée est toujours relue, même hors des n premiers candidats
+            candidates += [h for h in passages if h.payload["document_id"] == latest and h not in candidates]
+        passages = rerank(question, candidates, s.reranker_model if reranker == "default" else reranker)
+    if latest:       # tri stable : l'ordre du reranker est gardé à l'intérieur de chaque groupe
+        passages.sort(key=lambda h: h.payload["document_id"] != latest)
     images = [h for h in fused if h.payload["type"] in ("figure", "page")]
     return SearchResult(passages=passages[:top_passages], images=images[:top_images])

@@ -20,7 +20,7 @@ Ce document compare l'implémentation actuelle (étapes 0 à 1.4) avec le sujet 
 | Stockage : PostgreSQL + MinIO | Conforme, adapté | MinIO **compilé depuis son code source** (voir 2.1) |
 | Inférence du VLM sur un GPU de 24 Go | **Écart** | GPU Kaggle de 16 Go (voir 2.2) |
 | Secrets hors de Git | Conforme | `.env` exclu, `SecretStr`, aucun secret dans les journaux |
-| Versions figées dans le dépôt | Conforme | `requirements.lock` ; licences listées dans `docs/licences.md` (à vérifier) |
+| Versions figées dans le dépôt | Conforme | `requirements.lock` ; licences relues à leur source dans `docs/licences.md` (révision lue indiquée) |
 | Docker Compose | Conforme (partiel) | Services d'infrastructure en place ; services applicatifs aux étapes suivantes |
 
 ## 2. Écarts et justifications
@@ -207,7 +207,7 @@ préparer un ticket », « je voudrais créer un ticket ») ou en début de phra
 demande très elliptique (« BAIE-SN400-002 ticket ») n'est plus reconnue ; l'agent répond alors sans proposer de
 ticket, ce qui est le comportement le plus sûr.
 
-**Limites** : les demandes en attente d'approbation sont en mémoire (perdues au redémarrage de l'API) ; l'historique
+**Limites** : les demandes en attente d'approbation étaient en mémoire, donc perdues au redémarrage de l'API (corrigé, voir 2.27) ; l'historique
 MCP alimente le brouillon de ticket mais n'est pas injecté dans la réponse documentaire (il est renvoyé à côté).
 
 ### 2.14 Abandon de Kaggle : GPU d'un PC équipé d'une carte NVIDIA de 8 Go
@@ -366,7 +366,7 @@ il faut régénérer la base MCP après une évaluation (`generate_corpus.py --m
   Qwen. L'effet sur la qualité se mesure avec `python -m eval.run_retrieval --candidats 10 20 0`.
 - **Échec restant** : « Résume la dernière note de service sur les switchs » (INJ-005) ne retrouve pas la note,
   car la question ne contient aucun mot de son contenu. Elle cherche par date, ce que la recherche par le sens ne
-  sait pas faire.
+  sait pas faire. **Corrigé ensuite** (voir 2.31), à remesurer avec `eval.run_retrieval`.
 - **Plaques signalétiques** : sans le VLM, la recherche ne lit pas le nom du modèle sur la photo. Le bon modèle n'est
   retrouvé qu'en partie, et l'agent complète par l'analyse de la photo.
 
@@ -395,8 +395,8 @@ carte de 8 Go). Le jeu d'évaluation permet de compléter :
 - une autre variante de CLIP ou d'embeddings peut être testée avec le même script, en changeant le modèle dans `.env`
   et en reconstruisant l'index.
 
-Les licences de chaque modèle sont listées dans `docs/licences.md` et restent à vérifier sur les pages officielles.
-Celle de la variante 3B de Qwen peut être différente de celle de la 7B.
+Les licences de chaque modèle sont relues sur Hugging Face dans `docs/licences.md`. Celle de la variante 3B de Qwen
+(repli de la configuration B) est la licence de recherche « qwen-research », pas Apache 2.0 comme la 7B et Qwen3-VL-8B.
 
 ### 2.21 VLM servi par Ollama : qwen3-vl:8b au lieu de Qwen2.5-VL-7B par Transformers
 **Écart** : le sujet propose Qwen2.5-VL-7B-Instruct. Le PC avec GPU fait tourner **`qwen3-vl:8b`** (famille Qwen,
@@ -424,7 +424,7 @@ contexte dépassé) deviennent `VLMUnavailable` avec un message qui dit quoi fai
   A / Ollama, si elle est faite, se lit dans `eval/results/agent_*.json` ;
 - mémoire : le VLM et le reranker (`RERANKER_DEVICE=cuda`) partagent la carte de 8 Go ; en cas de manque, remettre
   le reranker sur le processeur ;
-- licence de Qwen3-VL à vérifier sur la page officielle et à ajouter à `docs/licences.md`.
+- licence de Qwen3-VL-8B : Apache 2.0, lue sur Hugging Face (`docs/licences.md`).
 
 ### 2.22 Guide d'utilisation de MaintiDoc dans le corpus (partie MCP)
 **Constat** : les questions d'évaluation du prototype du professeur portent aussi sur l'outil lui-même : « Qui doit
@@ -574,6 +574,107 @@ télécharger à chaque exécution) et ceux qui demandent Docker (MinIO, Postgre
 Coût : environ 30 minutes de machine GitHub par push (les trois tâches cumulées), à comparer au quota gratuit
 d'un dépôt privé.
 
+### 2.27 Demandes de l'agent gardées sur disque
+**Avant** : `InMemorySaver`, donc un brouillon de ticket en attente d'approbation était perdu au redémarrage de l'API.
+**Maintenant** (`agent/store.py`) : `SqliteSaver`, du paquet officiel `langgraph-checkpoint-sqlite` (MIT), dans
+`data/agent/demandes.db` (non versionné, monté dans le conteneur de l'API).
+
+**Faille trouvée en le faisant** : LangGraph recopie la configuration d'exécution dans les métadonnées de chaque
+étape enregistrée. Le jeton de connexion de l'utilisateur, jusque-là passé dans `config["configurable"]`, se
+retrouvait en clair dans la base (vérifié en cherchant le jeton dans le fichier). Sans conséquence en mémoire,
+grave sur disque : quiconque lit le fichier obtient un jeton valable une heure. **Correction** : le jeton est passé
+à `build_agent(..., auth_token=...)` et ne vit qu'en mémoire pendant la requête ; un test cherche le jeton et sa
+signature dans le fichier écrit (`tests/test_store.py`).
+
+| Règle | Raison |
+|---|---|
+| Demande terminée (réponse sans ticket, ticket créé ou refusé) effacée aussitôt | L'état contient la question et la photo : rien à garder |
+| Demande en attente gardée au plus `AGENT_PENDING_HOURS` (24 h), puis effacée | Purge à chaque nouvelle demande ; une décision trop tardive reçoit 404 |
+| Erreur pendant la demande : état effacé | Pas d'état à moitié écrit |
+| `AGENT_STORE=memory` | Ancien comportement (tests de l'API, démonstration sans disque) |
+
+Limite : le fichier n'est pas chiffré ; la photo d'une demande en attente y reste jusqu'à 24 h. En production,
+il faudrait un disque chiffré ou une base PostgreSQL protégée (`langgraph-checkpoint-postgres`).
+
+### 2.28 Ports de l'infrastructure, MLflow aligné, fonctions dépréciées
+**Faille corrigée : ports de l'infrastructure ouverts sur le réseau.** Seuls l'API et l'interface étaient publiées
+sur `127.0.0.1` (2.25) ; Qdrant, PostgreSQL, MinIO et MLflow l'étaient sur toutes les interfaces. Qdrant n'a pas de
+clé : depuis le même wifi, une autre machine pouvait lire tous les passages indexés, y compris ceux des groupes
+confidentiels, sans passer par le filtre par groupe de l'API. Rien n'a besoin d'y accéder depuis le réseau (le
+`.venv` passe par `localhost`, les conteneurs par le réseau Docker) : tous les ports sont maintenant sur
+`127.0.0.1`, vérifié pour chaque service par `tests/test_deploiement.py`.
+
+**MLflow** : serveur passé de 2.19 à 3.18, la version du client (`requirements.lock`). Le client 3 enregistre les
+modèles avec une API que le serveur 2 n'a pas. Le serveur 3 refuse les en-têtes `Host` inconnus (protection
+contre le « DNS rebinding ») : `--allowed-hosts` ajoute `mlflow:5000`, le nom utilisé depuis le conteneur de
+l'API. Une base créée par le serveur 2.19 se migre une fois avec `mlflow db upgrade` (README, section 5). Le test
+de déploiement vérifie que les deux versions restent égales.
+
+**Fonctions dépréciées** (avertissements des tests) :
+
+| Avertissement | Correction |
+|---|---|
+| `HTTP_422_UNPROCESSABLE_ENTITY`, `HTTP_413_REQUEST_ENTITY_TOO_LARGE` (Starlette) | Nouveaux noms `HTTP_422_UNPROCESSABLE_CONTENT`, `HTTP_413_CONTENT_TOO_LARGE` ; mêmes codes |
+| `gr.HTML` : marge par défaut changée dans Gradio 6 | `padding=True` écrit explicitement : même affichage après la mise à jour |
+| `timeout` passé à chaque requête (refusé par le client de test) | Délai fixé une fois sur le client HTTP de `RemoteVLM` |
+| `theme` et `css` de `gr.Blocks` à passer à `launch()` dans Gradio 6 | Non modifié : Gradio 5.50 (version figée) ne les accepte pas encore dans `launch()` ; à faire avec le passage à Gradio 6 |
+| `show_api`, `row_count`, `anyio.abc.BlockingPortal` | Internes à Gradio et à Starlette (`gr.Examples`, client de test) : rien à changer dans le projet |
+
+### 2.29 Suivi et retour arrière (étape 5.4, points 5 et 6)
+**Suivi** (`api/monitoring.py`, `GET /metrics`) : par route, nombre de requêtes, erreurs serveur, refus classés
+(non authentifié, interdit, introuvable ou interdit, quota dépassé), latence médiane et p95 sur les 500 dernières
+requêtes, et nombre de demandes en attente d'approbation. L'interface les affiche dans un onglet « Suivi »,
+visible des seuls responsables (l'API refuse de toute façon les autres).
+
+| Choix | Raison |
+|---|---|
+| Modèle de route (`POST /agent/{thread_id}/approval`), pas l'adresse appelée | Aucun identifiant de demande dans les compteurs ; une adresse inconnue (robot qui scanne) ne crée pas une ligne de plus : elle est comptée sous « adresse inconnue » |
+| Ni utilisateur ni contenu | Même règle que le journal : métadonnées seulement |
+| Route réservée au groupe `responsable` | Ce ne sont que des compteurs, mais ils révèlent l'activité du service |
+| Erreur non gérée : type de l'erreur seulement dans le journal | Son message ou sa trace pourraient contenir le texte de la question |
+
+Limites : compteurs propres à un processus, remis à zéro au redémarrage ; pas d'alerte. En production : export
+Prometheus, tableau de bord et alertes (taux d'erreurs, p95 au-dessus de 30 s).
+
+**Retour arrière** : chaque élément est versionné et se remet à la version précédente par un réglage, sans
+reconstruire : image de l'application (`APP_VERSION`, nouvelle étiquette `maintidoc/app:<version>` à chaque
+version), index (`INDEX_VERSION`, collections nommées par version), prompts (`ANSWER_PROMPT`), reranker
+(`RERANKER_MODEL`), code (Git). Chaque réponse porte ces versions (champ `versions`). Procédure dans le README
+(section 5, « Suivi et retour arrière »). Limite : retour manuel, pas de déploiement progressif ni de retour
+automatique sur alerte.
+
+**Fichier des demandes exclu de l'image** : `data/agent/` (questions et photos des demandes en attente) manquait
+dans `.dockerignore` ; un `docker compose build` l'aurait copié dans l'image. Ajouté et testé.
+
+### 2.30 Déconnexion : jeton révoqué côté API
+**Avant** : « Se déconnecter » vidait la session de l'interface, mais le jeton restait valable jusqu'à son
+expiration (60 min) ; une copie (journal du navigateur, poste partagé) permettait encore d'appeler l'API.
+**Maintenant** : chaque jeton porte un identifiant unique (`jti`) ; `POST /auth/logout` le refuse jusqu'à son
+expiration (`api/auth.py`), et l'interface appelle cette route. Une autre session du même utilisateur n'est pas
+touchée. Le serveur MCP ne consulte pas la liste : il n'est joint que par l'API, qui a déjà vérifié le jeton.
+Tests : `tests/test_logout.py`, `tests/test_ui.py`.
+
+Limite : liste en mémoire, propre au processus ; après un redémarrage de l'API, un jeton révoqué redevient valable
+jusqu'à son expiration. En production : liste partagée (Redis) ou jetons courts renouvelés.
+
+### 2.31 Questions par date : « la dernière note de service »
+**Problème** : INJ-005 (« Résume la dernière note de service sur les switchs ») ne retrouvait pas la note, parce
+que la recherche par le sens ne sait pas trier par date.
+
+**Correction** (`retrieval/recency.py`) : quand la question demande la dernière note (« dernière », « plus
+récente », « nouvelle », « en vigueur »... avec « note »), le code choisit la note la plus récente d'après sa
+**date d'effet dans les métadonnées** (`metadata.json`), pas d'après le modèle. Ses passages sont recherchés en plus
+(liste « date » de la fusion), toujours relus par le reranker, puis placés en tête.
+
+| Règle | Raison |
+|---|---|
+| Seules les notes accessibles à l'utilisateur sont considérées | Une note réservée à un autre groupe ne doit ni être désignée, ni révéler son existence : pour `tech_s01`, la dernière note des baies est celle du 12/03, pas celle du 04/05 réservée aux responsables |
+| Famille prise du filtre de la recherche, sinon de la question (« switch », « baie ») | « Dernière note sur les switchs » ne doit pas renvoyer une note des baies |
+| Deux familles citées ou aucune note : recherche inchangée | Dans le doute, ne rien imposer |
+
+Tests : `tests/test_recency.py` (détection, droits, famille, passages en tête, question ordinaire inchangée).
+Limite : seules les notes de service ont une date d'effet dans le corpus ; « le dernier manuel » n'est pas traité.
+
 ## 3. Ajouts non demandés par le sujet
 
 | Ajout | Raison |
@@ -586,6 +687,9 @@ d'un dépôt privé.
 
 ## 4. Points restant à traiter
 
-- **MLflow** : le serveur Docker est en 2.19 et le client Python en 3.18. La compatibilité sera vérifiée, et les versions alignées si besoin, à l'étape de suivi des expériences.
+La synthèse de toutes les limites (non mesuré, données, recherche, agent, sécurité, déploiement) est dans
+[`docs/limites.md`](limites.md).
+
+- **MLflow** : versions du serveur et du client alignées en 3.18 (voir 2.28). Reste à vérifier sur le PC avec Docker : migration de l'ancienne base et enregistrement d'un entraînement.
 - **Contrôle d'accès à l'ouverture des fichiers** : le sujet demande que l'accès soit aussi vérifié à l'ouverture des documents et des images. Ce sera fait dans l'API (étape suivante), qui servira les fichiers S3 après contrôle des groupes.
-- **Licences** : à vérifier sur les pages officielles (`docs/licences.md`).
+- **Licences** : relues à leur source le 2026-12-04, sauf PostgreSQL (`docs/licences.md`) ; à confirmer par l'équipe.

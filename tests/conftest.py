@@ -1,6 +1,12 @@
 """Réglages communs aux tests."""
 
+import os
+
 import pytest
+
+# Les tests de l'API ne doivent pas écrire dans la vraie mémoire des demandes (data/agent/demandes.db) ;
+# le stockage sur disque est testé à part, dans des fichiers temporaires (tests/test_store.py).
+os.environ.setdefault("AGENT_STORE", "memory")
 
 
 @pytest.fixture(autouse=True)

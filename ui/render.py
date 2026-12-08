@@ -136,6 +136,25 @@ def search_html(res: dict) -> str:
     return head + "".join(cards)
 
 
+def metrics_html(m: dict) -> str:
+    """Synthèse du suivi de l'API (GET /metrics) : volumes, erreurs, refus, demandes en attente."""
+    refus = m.get("refus", {})
+    errors = m.get("erreurs_serveur", 0)
+    chips = [
+        f'<span class="md-chip">{h(m.get("requetes", 0))} requêtes</span>',
+        badge("ko" if errors else "ok", f"{errors} erreur(s) serveur"),
+        f'<span class="md-chip">{h(refus.get("non_authentifie", 0))} non authentifiées</span>',
+        f'<span class="md-chip">{h(refus.get("interdit", 0) + refus.get("introuvable_ou_interdit", 0))} '
+        f'refus d\'accès ou introuvables</span>',
+        f'<span class="md-chip">{h(refus.get("quota_depasse", 0))} quotas dépassés</span>',
+        f'<span class="md-chip">{h(m.get("demandes_en_attente", 0))} ticket(s) en attente d\'approbation</span>',
+    ]
+    minutes = round((m.get("depuis_s") or 0) / 60)
+    return card(f'<div class="md-stats">{"".join(chips)}</div>'
+                f'<p class="md-sub">Depuis le démarrage de l\'API (il y a {h(minutes)} min). Compteurs sans '
+                f'contenu ni identifiant d\'utilisateur.</p>', "Suivi de l'API")
+
+
 def user_html(user: dict) -> str:
     groups = "".join(f'<span class="md-chip">{h(g)}</span>' for g in user["groupes"])
     return (f'<div class="md-user"><div class="md-avatar">{h(user["nom"][:1].upper())}</div>'

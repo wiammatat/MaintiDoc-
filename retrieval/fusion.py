@@ -5,7 +5,8 @@ from dataclasses import dataclass, field
 RRF_K = 60
 # Poids des listes dans la fusion. CLIP rapproche mal une question générale en français
 # (« Que signifie ce voyant ? ») des pages de texte : ce signal est plus faible qu'une photo.
-RRF_WEIGHTS = {"texte": 1.0, "image_par_photo": 1.0, "image_par_question": 0.5}
+# « date » : passages de la note la plus récente quand la question la demande (retrieval/recency.py).
+RRF_WEIGHTS = {"texte": 1.0, "image_par_photo": 1.0, "image_par_question": 0.5, "date": 1.0}
 
 
 @dataclass

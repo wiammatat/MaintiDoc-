@@ -15,6 +15,7 @@ mlartifacts
 data/qdrant
 data/processed
 data/mcp/*.db
+data/agent
 eval/results
 notebooks
 dist

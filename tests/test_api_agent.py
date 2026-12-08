@@ -50,9 +50,16 @@ def test_brouillon_en_attente_puis_creation(agent_deps):
     assert body["historique"]["modele"] == "SN-400" and body["answer"]["status"] == "answered"
     r = client.post(f"/agent/{body['thread_id']}/approval", headers=auth("tech_s01"), json={"approved": True})
     assert r.status_code == 200 and r.json()["status"] == "ticket_cree" and r.json()["ticket"]["created"] is True
-    # Plus rien en attente : une seconde approbation est refusée (et ne crée pas de doublon).
+    # Demande terminée donc effacée (agent/store.py, minimisation) : une seconde approbation ne la trouve plus,
+    # elle est refusée (404) et ne crée pas de doublon.
     assert client.post(f"/agent/{body['thread_id']}/approval", headers=auth("tech_s01"),
-                       json={"approved": True}).status_code == 409
+                       json={"approved": True}).status_code == 404
+    con = sqlite3.connect(agent_deps)
+    try:
+        assert con.execute("SELECT COUNT(*) FROM tickets WHERE ticket_id = ?",
+                           (r.json()["ticket"]["ticket_id"],)).fetchone()[0] == 1
+    finally:
+        con.close()
 
 
 def test_seul_l_auteur_peut_approuver(agent_deps):

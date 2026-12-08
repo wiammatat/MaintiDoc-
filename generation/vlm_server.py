@@ -44,13 +44,13 @@ def _decode(image_b64: str) -> Image.Image:
     try:
         data = base64.b64decode(image_b64, validate=True)
     except (binascii.Error, ValueError):
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Image base64 invalide") from None
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Image base64 invalide") from None
     if len(data) > MAX_IMAGE_BYTES:
-        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "Image trop volumineuse")
+        raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "Image trop volumineuse")
     try:
         return Image.open(io.BytesIO(data)).convert("RGB")
     except (UnidentifiedImageError, OSError):
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Fichier image illisible") from None
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Fichier image illisible") from None
 
 
 def create_app(vlm: VLM, token: str) -> FastAPI:

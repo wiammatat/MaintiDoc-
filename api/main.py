@@ -7,7 +7,9 @@ Sécurité (section 9 du sujet) :
 - filtrage par groupe avant la récupération (recherche), puis à l'ouverture des fichiers ;
 - un fichier interdit et un fichier inexistant donnent la même réponse (404) : on ne révèle pas son existence ;
 - journalisation de métadonnées seulement (route, utilisateur, statut, durée), jamais du texte des questions ;
-- quotas par utilisateur et par minute (api/quotas.py) : 429 au-delà.
+- quotas par utilisateur et par minute (api/quotas.py) : 429 au-delà ;
+- suivi des erreurs, des latences et des refus par route (api/monitoring.py), lisible par les responsables
+  (GET /metrics).
 """
 
 import io
@@ -23,12 +25,14 @@ from fastapi.responses import Response
 from fastapi.security import OAuth2PasswordRequestForm
 from PIL import Image, UnidentifiedImageError
 
-from api.auth import create_token, current_user
+from api.auth import create_token, current_user, revoke
+from api.monitoring import METRICS
 from api.quotas import LIMITER
 from api.schemas import AgentResponse, ApprovalRequest, Evidence, Me, SearchResponse, Token
 from common.access import User, authenticate, can_access
 from common.config import get_settings
-from agent.graph import CHECKPOINTER, build_agent
+from agent.graph import build_agent
+from agent.store import AgentStore, default_store
 from agent.mcp_client import MCPClient, StdioMCPClient
 from generation.answer import answer
 from generation.schema import Answer
@@ -44,14 +48,30 @@ app = FastAPI(title="MaintiDoc", version="0.1.0",
 
 # --------------------------------------------------------------------------- journalisation minimale
 
+def _route_name(request: Request) -> str:
+    """Modèle de la route (« POST /agent/{thread_id}/approval ») ; une adresse inconnue n'est pas recopiée."""
+    route = request.scope.get("route")
+    return f"{request.method} {route.path}" if route is not None else "adresse inconnue"
+
+
 @app.middleware("http")
 async def access_log(request: Request, call_next):
     request.state.request_id = uuid.uuid4().hex[:12]
     start = time.perf_counter()
-    response = await call_next(request)
-    log.info("requete=%s route=%s %s utilisateur=%s statut=%s duree_ms=%d", request.state.request_id,
-             request.method, request.url.path, getattr(request.state, "user_id", "-"), response.status_code,
-             (time.perf_counter() - start) * 1000)
+    try:
+        response = await call_next(request)
+    except Exception as e:
+        METRICS.record(_route_name(request), 500, time.perf_counter() - start)
+        # Type de l'erreur seulement : son message ou sa trace pourraient contenir le texte de la question.
+        log.error("requete=%s route=%s %s erreur non gérée : %s", request.state.request_id, request.method,
+                  request.url.path, type(e).__name__)
+        raise
+    duration = time.perf_counter() - start
+    METRICS.record(_route_name(request), response.status_code, duration)
+    log.log(logging.WARNING if response.status_code >= 500 else logging.INFO,
+            "requete=%s route=%s %s utilisateur=%s statut=%s duree_ms=%d", request.state.request_id,
+            request.method, request.url.path, getattr(request.state, "user_id", "-"), response.status_code,
+            duration * 1000)
     response.headers["X-Request-ID"] = request.state.request_id
     return response
 
@@ -123,12 +143,20 @@ def get_mcp() -> MCPClient:
     return StdioMCPClient()
 
 
+@lru_cache
+def get_store() -> AgentStore:
+    """Demandes de l'agent sur disque (data/agent/demandes.db) : une approbation en attente survit au redémarrage."""
+    store = default_store()
+    store.purge_expired()
+    return store
+
+
 # --------------------------------------------------------------------------- validation des entrées
 
 def check_question(question: str) -> str:
     question = question.strip()
     if not question or len(question) > MAX_QUESTION_CHARS:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
                             f"La question doit contenir entre 1 et {MAX_QUESTION_CHARS} caractères.")
     return question
 
@@ -140,7 +168,7 @@ async def read_photo(photo: UploadFile | None) -> Image.Image | None:
     limit = get_settings().max_upload_mb * 1024 * 1024
     data = await photo.read(limit + 1)
     if len(data) > limit:
-        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+        raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE,
                             f"Photo trop volumineuse ({get_settings().max_upload_mb} Mo maximum).")
     try:
         Image.open(io.BytesIO(data)).verify()
@@ -166,6 +194,18 @@ def health() -> dict:
             "prompt": s.answer_prompt}
 
 
+SUPERVISOR_GROUP = "responsable"
+
+
+@app.get("/metrics")
+def metrics(user: CurrentUser) -> dict:
+    """Erreurs, latences et refus par route depuis le démarrage, plus les demandes en attente d'approbation.
+    Réservé au groupe « responsable » : ce ne sont que des compteurs, mais ils révèlent l'activité du service."""
+    if SUPERVISOR_GROUP not in user.groupes:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Réservé aux responsables.")
+    return {**METRICS.snapshot(), "demandes_en_attente": get_store().pending_count()}
+
+
 @app.post("/auth/token", response_model=Token)
 def login(form: Annotated[OAuth2PasswordRequestForm, Depends()]) -> Token:
     # Quota par identifiant, compté avant la vérification : l'essai de mots de passe en rafale est freiné.
@@ -177,6 +217,14 @@ def login(form: Annotated[OAuth2PasswordRequestForm, Depends()]) -> Token:
                             headers={"WWW-Authenticate": "Bearer"})
     token, ttl = create_token(user)
     return Token(access_token=token, expires_in=ttl)
+
+
+@app.post("/auth/logout", status_code=status.HTTP_204_NO_CONTENT)
+def logout(request: Request, user: CurrentUser) -> Response:
+    """Déconnexion : le jeton présenté est refusé jusqu'à son expiration (il ne suffit pas d'oublier le jeton
+    côté interface : une copie volée resterait valable)."""
+    revoke(request.state.token_claims)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @app.get("/me", response_model=Me)
@@ -275,7 +323,7 @@ def _photo_b64(photo: UploadFile | None) -> str | None:
     limit = get_settings().max_upload_mb * 1024 * 1024
     data = photo.file.read(limit + 1)
     if len(data) > limit:
-        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+        raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE,
                             f"Photo trop volumineuse ({get_settings().max_upload_mb} Mo maximum).")
     try:
         Image.open(io.BytesIO(data)).verify()
@@ -295,14 +343,25 @@ def agent_route(request: Request, user: ModelUser, question: Annotated[str, Form
     """
     thread_id = uuid.uuid4().hex
     token = request.headers["Authorization"].split(" ", 1)[1]
-    config = {"configurable": {"thread_id": thread_id, "auth_token": token}}
-    agent = build_agent(vlm, mcp, search_fn, CHECKPOINTER)
+    config = {"configurable": {"thread_id": thread_id}}   # jeton hors de la configuration enregistrée
+    store = get_store()
+    store.purge_expired()
+    agent = build_agent(vlm, mcp, search_fn, store.checkpointer, auth_token=token)
     try:
         values = agent.invoke({"user_id": user.user_id, "question": check_question(question),
                                "photo_b64": _photo_b64(photo)}, config)
     except VLMUnavailable as e:
+        store.forget(thread_id)
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(e)) from None
-    return _agent_response(thread_id, values, pending=bool(agent.get_state(config).next))
+    except Exception:
+        store.forget(thread_id)
+        raise
+    pending = bool(agent.get_state(config).next)
+    if pending:
+        store.mark_pending(thread_id, user.user_id)
+    else:
+        store.forget(thread_id)        # demande terminée : question et photo ne sont pas conservées
+    return _agent_response(thread_id, values, pending=pending)
 
 
 @app.post("/agent/{thread_id}/approval", response_model=AgentResponse)
@@ -311,8 +370,9 @@ def approval_route(thread_id: str, decision: ApprovalRequest, request: Request, 
     """Approbation humaine du brouillon (éventuellement modifié) ou refus. Seul l'auteur de la demande peut décider."""
     from langgraph.types import Command
     token = request.headers["Authorization"].split(" ", 1)[1]
-    config = {"configurable": {"thread_id": thread_id, "auth_token": token}}
-    agent = build_agent(vlm, mcp, get_search_fn(), CHECKPOINTER)
+    config = {"configurable": {"thread_id": thread_id}}   # jeton hors de la configuration enregistrée
+    store = get_store()
+    agent = build_agent(vlm, mcp, get_search_fn(), store.checkpointer, auth_token=token)
     state = agent.get_state(config)
     if not state.values or state.values.get("user_id") != user.user_id:   # demande d'un autre : même 404
         raise NOT_FOUND
@@ -323,4 +383,7 @@ def approval_route(thread_id: str, decision: ApprovalRequest, request: Request, 
               "title": (decision.title if decision.title is not None else draft["title"]).strip(),
               "description": (decision.description if decision.description is not None else draft["description"]).strip()}
     values = agent.invoke(Command(resume=resume), config)
-    return _agent_response(thread_id, values, pending=bool(agent.get_state(config).next))
+    pending = bool(agent.get_state(config).next)
+    if not pending:
+        store.forget(thread_id)        # ticket créé ou refusé : la demande est close
+    return _agent_response(thread_id, values, pending=pending)

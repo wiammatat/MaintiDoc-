@@ -68,6 +68,11 @@ class ApiClient:
         self.token = body["access_token"]
         return self.me()
 
+    def logout(self) -> None:
+        """Révoque le jeton côté API (refusé ensuite jusqu'à son expiration)."""
+        self._request("POST", "/auth/logout")
+        self.token = None
+
     def me(self) -> dict:
         return self._request("GET", "/me").json()
 
@@ -80,6 +85,10 @@ class ApiClient:
     def approve(self, thread_id: str, approved: bool, title: str | None = None, description: str | None = None) -> dict:
         body = {"approved": approved, "title": title, "description": description}
         return self._request("POST", f"/agent/{thread_id}/approval", json=body).json()
+
+    def metrics(self) -> dict:
+        """Suivi de l'API (groupe « responsable » seulement : 403 sinon)."""
+        return self._request("GET", "/metrics").json()
 
     def document_pdf(self, document_id: str) -> bytes:
         return self._request("GET", f"/documents/{document_id}/pdf").content

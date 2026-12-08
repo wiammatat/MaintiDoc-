@@ -78,6 +78,9 @@ class Settings(BaseSettings):
     max_mcp_calls: int = 3
     max_model_calls: int = 6
     max_processing_seconds: int = 60
+    # Demandes de l'agent (agent/store.py) : sqlite = gardées au redémarrage de l'API ; memory = perdues
+    agent_store: Literal["sqlite", "memory"] = "sqlite"
+    agent_pending_hours: float = 24     # une demande en attente d'approbation est effacée au-delà
     agent_max_search_rounds: int = 2   # boucle contrôlée : recherches au plus par demande (1re + relances)
 
     # Stockage des fichiers et des métadonnées : docker (MinIO + PostgreSQL) ou local (disque, sans Docker)

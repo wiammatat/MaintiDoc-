@@ -5,7 +5,8 @@
     -> [préparer un ticket] -> attendre l'approbation humaine -> créer le ticket via MCP
 
 - L'état est mémorisé par thread (checkpointer) : le graphe s'interrompt avant toute action et reprend
-  quand un humain approuve ou refuse le contenu EXACT du ticket.
+  quand un humain approuve ou refuse le contenu EXACT du ticket. Dans l'API, cette mémoire est sur disque
+  (agent/store.py) : une demande en attente survit à un redémarrage.
 - Budgets : au plus MAX_MCP_CALLS appels MCP et MAX_MODEL_CALLS appels au modèle par demande ; au-delà du temps
   maximal, les étapes facultatives (relance de recherche, ticket) sont abandonnées.
 - Boucle contrôlée : au plus AGENT_MAX_SEARCH_ROUNDS recherches, et seulement si le budget permet un tour complet
@@ -41,7 +42,6 @@ from generation.answer import answer
 from generation.vlm import VLM
 from retrieval.search import SearchResult, search
 
-CHECKPOINTER = InMemorySaver()   # prototype : les approbations en attente sont perdues au redémarrage de l'API
 
 
 class AgentState(TypedDict, total=False):
@@ -70,17 +70,24 @@ class AgentState(TypedDict, total=False):
     errors: list[str]
 
 
-def _token(config: RunnableConfig) -> str:
-    return config["configurable"]["auth_token"]
-
-
 def _photo(state: AgentState) -> Image.Image | None:
     return Image.open(io.BytesIO(base64.b64decode(state["photo_b64"]))) if state.get("photo_b64") else None
 
 
 def build_agent(vlm: VLM | None, mcp: MCPClient, search_fn: Callable[..., SearchResult] = search,
-                checkpointer=CHECKPOINTER):
+                checkpointer=None, auth_token: str | None = None):
+    """checkpointer : mémoire des demandes (agent/store.py dans l'API) ; par défaut en mémoire, pour les tests.
+
+    auth_token : jeton de connexion de l'utilisateur, transmis au serveur MCP. Il est passé ici, et non dans la
+    configuration d'exécution, parce que LangGraph recopie cette configuration dans les métadonnées de chaque étape
+    enregistrée : avec une mémoire sur disque, le jeton se retrouverait en clair dans la base. Sans auth_token, il
+    est lu dans config["configurable"]["auth_token"] (tests, mémoire vive seulement).
+    """
     s = get_settings()
+    checkpointer = checkpointer if checkpointer is not None else InMemorySaver()
+
+    def token(config: RunnableConfig) -> str:
+        return auth_token or config["configurable"]["auth_token"]
 
     def mcp_call(state: AgentState, config: RunnableConfig, tool: str, args: dict) -> tuple[dict | None, dict]:
         """Appel MCP dans le budget. Renvoie (résultat ou None, mise à jour de l'état)."""
@@ -89,7 +96,7 @@ def build_agent(vlm: VLM | None, mcp: MCPClient, search_fn: Callable[..., Search
             return None, {"errors": state.get("errors", []) + [f"Budget MCP atteint ({s.max_mcp_calls} appels) : {tool} non appelé"]}
         try:
             request_id = config["configurable"].get("thread_id", "")   # relie le journal d'audit MCP à la demande
-            result = mcp.call(tool, args | {"auth_token": _token(config), "request_id": request_id})
+            result = mcp.call(tool, args | {"auth_token": token(config), "request_id": request_id})
             return result, {"mcp_calls": calls + 1}
         except MCPError as e:
             return None, {"mcp_calls": calls + 1, "errors": state.get("errors", []) + [f"{tool} : {e}"]}

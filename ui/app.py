@@ -26,7 +26,7 @@ from PIL import Image  # noqa: E402
 
 from common.config import get_settings  # noqa: E402
 from ui.client import ApiClient, ApiError, Photo  # noqa: E402
-from ui.render import CSS, agent_html, h, notice, search_html, trace_html, user_html  # noqa: E402
+from ui.render import CSS, agent_html, h, metrics_html, notice, search_html, trace_html, user_html  # noqa: E402
 
 MAX_PDFS = 3
 EMPTY_RESULT = '<div class="md-empty">Posez une question à gauche : la réponse sourcée s\'affichera ici.</div>'
@@ -39,6 +39,9 @@ EXAMPLES = [
 HISTORY_COLUMNS = {"date": "Date", "type": "Type", "code_alarme": "Code", "description": "Description",
                    "technicien": "Technicien", "duree_h": "Durée (h)"}
 TICKET_COLUMNS = {"ticket_id": "Ticket", "titre": "Titre", "cree_par": "Créé par", "cree_le": "Créé le"}
+METRICS_COLUMNS = ["Route", "Requêtes", "Erreurs serveur", "Refus d'accès", "Quotas dépassés",
+                   "Latence médiane (s)", "Latence p95 (s)"]
+SUPERVISOR_GROUP = "responsable"   # même règle que l'API (GET /metrics)
 
 THEME = gr.themes.Soft(
     primary_hue="blue", secondary_hue="cyan", neutral_hue="slate", radius_size="lg",
@@ -130,6 +133,11 @@ def on_login(user_id: str, password: str, session: dict):
 
 
 def on_logout(session: dict):
+    if session.get("token"):
+        try:
+            make_client(session["token"]).logout()   # jeton révoqué côté API, pas seulement oublié ici
+        except ApiError:
+            pass                                       # déjà expiré ou API arrêtée : la session est vidée quand même
     return (new_session(), notice("muted", "Vous êtes déconnecté."), gr.update(visible=True),
             gr.update(visible=False), "")
 
@@ -196,12 +204,37 @@ def on_search(question: str, image: Image.Image | None, session: dict) -> tuple:
     return search_html(res), gallery
 
 
+def is_supervisor(session: dict) -> bool:
+    return SUPERVISOR_GROUP in ((session.get("user") or {}).get("groupes") or [])
+
+
+def on_tabs(session: dict):
+    """Onglet « Suivi » affiché aux responsables seulement (l'API refuse de toute façon les autres : 403)."""
+    return gr.update(visible=is_supervisor(session))
+
+
+def on_metrics(session: dict) -> tuple:
+    """-> (synthèse, tableau par route)"""
+    if not session.get("token"):
+        return notice("warn", "Connectez-vous d'abord."), pd.DataFrame(columns=METRICS_COLUMNS)
+    try:
+        m = make_client(session["token"]).metrics()
+    except ApiError as e:
+        msg = notice("ko", "Réservé aux responsables.") if e.status == 403 else _error(e, session)
+        return msg, pd.DataFrame(columns=METRICS_COLUMNS)
+    rows = [[route, r["requetes"], r["erreurs_serveur"],
+             r["refus"]["non_authentifie"] + r["refus"]["interdit"] + r["refus"]["introuvable_ou_interdit"],
+             r["refus"]["quota_depasse"], r["latence_mediane_s"], r["latence_p95_s"]]
+            for route, r in m["routes"].items()]
+    return metrics_html(m), pd.DataFrame(rows, columns=METRICS_COLUMNS)
+
+
 # --------------------------------------------------------------------------- interface
 
 def build_ui() -> gr.Blocks:
     with gr.Blocks(title="MaintiDoc", theme=THEME, css=CSS) as demo:
         session = gr.State(new_session())
-        header = gr.HTML(header_html())
+        header = gr.HTML(header_html(), padding=True)
 
         # ------------------------------------------------ écran de connexion
         with gr.Column(visible=True, elem_classes="md-login") as login_view:
@@ -209,12 +242,12 @@ def build_ui() -> gr.Blocks:
             user_id = gr.Textbox(label="Identifiant", placeholder="ex. tech_s01")
             password = gr.Textbox(label="Mot de passe", type="password")
             login_btn = gr.Button("Se connecter", variant="primary", size="lg")
-        login_msg = gr.HTML()
+        login_msg = gr.HTML(padding=True)
 
         # ------------------------------------------------ espace de travail
         with gr.Column(visible=False) as app_view:
             with gr.Row(equal_height=True):
-                user_card = gr.HTML()
+                user_card = gr.HTML(padding=True)
                 logout_btn = gr.Button("Se déconnecter", size="sm", variant="secondary", scale=0, min_width=150)
 
             with gr.Tab("Assistant"):
@@ -231,7 +264,7 @@ def build_ui() -> gr.Blocks:
                         gr.Examples(EXAMPLES, inputs=question, label="Exemples")
 
                     with gr.Column(scale=3, min_width=360):
-                        result = gr.HTML(EMPTY_RESULT)
+                        result = gr.HTML(EMPTY_RESULT, padding=True)
                         with gr.Group(visible=False, elem_classes="md-ticket-box") as ticket_box:
                             gr.Markdown("#### Brouillon de ticket à valider\nRelisez et corrigez : c'est le contenu "
                                         "exact affiché ici qui sera créé, et seulement après votre approbation.")
@@ -245,7 +278,7 @@ def build_ui() -> gr.Blocks:
                             history = gr.Dataframe(label="Dernières interventions", interactive=False, wrap=True)
                             open_tickets = gr.Dataframe(label="Tickets ouverts", interactive=False, wrap=True)
                         with gr.Accordion("Traçabilité", open=False):
-                            trace = gr.HTML()
+                            trace = gr.HTML(padding=True)
 
             with gr.Tab("Recherche documentaire"):
                 gr.Markdown("Recherche directe dans les manuels et procédures autorisés pour votre profil : "
@@ -257,17 +290,25 @@ def build_ui() -> gr.Blocks:
                         s_btn = gr.Button("Rechercher", variant="primary")
                     s_photo = gr.Image(label="Photo (facultative)", type="pil", sources=["upload"], height=150,
                                        scale=1)
-                s_result = gr.HTML()
+                s_result = gr.HTML(padding=True)
                 s_gallery = gr.Gallery(label="Figures et pages", columns=3, height="auto", show_label=True)
+
+            with gr.Tab("Suivi", visible=False) as metrics_tab:
+                gr.Markdown("Erreurs, refus et temps de réponse de l'API, par route (réservé aux responsables).")
+                m_btn = gr.Button("Actualiser", variant="primary")
+                m_summary = gr.HTML(padding=True)
+                m_table = gr.Dataframe(headers=METRICS_COLUMNS, label="Par route", interactive=False, wrap=True)
 
         # ------------------------------------------------ événements
         agent_out = [session, result, trace, history, open_tickets, ticket_box, title, description, pdfs]
         login_out = [session, login_msg, login_view, app_view, user_card]
         demo.load(on_load, outputs=header)
-        login_btn.click(on_login, [user_id, password, session], login_out)
-        password.submit(on_login, [user_id, password, session], login_out)
+        login_btn.click(on_login, [user_id, password, session], login_out).then(on_tabs, [session], metrics_tab)
+        password.submit(on_login, [user_id, password, session], login_out).then(on_tabs, [session], metrics_tab)
         logout_btn.click(on_logout, [session], login_out).then(
-            lambda: (EMPTY_RESULT, "", None, "", None), outputs=[result, question, photo, trace, pdfs])
+            lambda: (EMPTY_RESULT, "", None, "", None), outputs=[result, question, photo, trace, pdfs]).then(
+            on_tabs, [session], metrics_tab)
+        m_btn.click(on_metrics, [session], [m_summary, m_table])
         ask_btn.click(on_ask, [question, photo, session], agent_out)
         question.submit(on_ask, [question, photo, session], agent_out)
         clear_btn.click(lambda: ("", None, EMPTY_RESULT, gr.update(visible=False), None),

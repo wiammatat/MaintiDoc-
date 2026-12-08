@@ -170,3 +170,30 @@ def test_recherche(ui):
     session = login(ui)
     md, gallery = ui.on_search("voyant orange", None, session)
     assert "Manuel d" in md and "page 2" in md and gallery == []
+
+
+# --- Onglet « Suivi » (GET /metrics)
+
+def test_onglet_suivi_reserve_aux_responsables(ui):
+    tech = login(ui)
+    assert ui.on_tabs(tech)["visible"] is False
+    summary, table = ui.on_metrics(tech)
+    assert "Réservé aux responsables" in summary and table.empty     # l'API refuse aussi (403)
+
+    resp = login(ui, "resp_01")
+    assert ui.on_tabs(resp)["visible"] is True
+    ui.on_ask(QUESTION, None, tech)                                    # au moins une demande à compter
+    summary, table = ui.on_metrics(resp)
+    assert "Suivi de l'API" in summary and "ticket(s) en attente" in summary
+    assert "POST /agent" in set(table["Route"]) and list(table.columns) == ui.METRICS_COLUMNS
+    assert ui.on_tabs(ui.new_session())["visible"] is False            # déconnecté
+
+
+def test_deconnexion_revoque_le_jeton(ui):
+    session = login(ui)
+    token = session["token"]
+    out = ui.on_logout(session)
+    assert out[0]["token"] is None and "déconnecté" in out[1]
+    with pytest.raises(ApiError) as e:
+        ApiClient(token=token, http=TestClient(app)).me()             # une copie du jeton ne sert plus à rien
+    assert e.value.status == 401

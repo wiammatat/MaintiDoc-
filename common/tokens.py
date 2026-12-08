@@ -9,6 +9,7 @@ import hashlib
 import hmac
 import json
 import time
+import uuid
 from datetime import UTC, datetime, timedelta
 
 import jwt
@@ -34,18 +35,27 @@ def _secret(name: str) -> str:
 # --------------------------------------------------------------------------- connexion
 
 def create_token(user: User) -> tuple[str, int]:
-    """Renvoie (jeton, durée de validité en secondes)."""
+    """Renvoie (jeton, durée de validité en secondes). « jti » identifie le jeton, pour pouvoir le révoquer
+    à la déconnexion (api/auth.py) sans attendre son expiration."""
     ttl = get_settings().jwt_ttl_minutes * 60
     now = datetime.now(UTC)
-    claims = {"sub": user.user_id, "iat": now, "exp": now + timedelta(seconds=ttl)}
+    claims = {"sub": user.user_id, "iat": now, "exp": now + timedelta(seconds=ttl), "jti": uuid.uuid4().hex}
     return jwt.encode(claims, _secret("jwt_secret"), algorithm=ALGORITHM), ttl
 
 
-def user_from_token(token: str) -> User:
+def token_claims(token: str) -> dict:
+    """Contenu vérifié du jeton (signature et expiration) ; lève InvalidToken sinon."""
     try:
-        claims = jwt.decode(token, _secret("jwt_secret"), algorithms=[ALGORITHM], options={"require": ["sub", "exp"]})
+        return jwt.decode(token, _secret("jwt_secret"), algorithms=[ALGORITHM], options={"require": ["sub", "exp"]})
     except jwt.PyJWTError:
         raise InvalidToken("jeton de connexion invalide ou expiré") from None
+
+
+def user_from_token(token: str) -> User:
+    return user_from_claims(token_claims(token))
+
+
+def user_from_claims(claims: dict) -> User:
     user = load_users().get(claims["sub"])
     if user is None:
         raise InvalidToken("utilisateur inconnu")

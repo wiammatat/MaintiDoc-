@@ -282,6 +282,18 @@ python -m pytest -q                 # les tests Docker ne sont plus ignorés
 | MinIO (API S3) | http://localhost:9000 (console : http://localhost:9001) |
 | MLflow | http://localhost:5000 |
 
+Tous les ports sont publiés sur `127.0.0.1` : les services ne sont pas joignables depuis une autre machine du réseau.
+
+**MLflow** : le serveur est en 3.18, comme le client Python. Si `volumes/mlflow/mlflow.db` a été créée par
+l'ancien serveur 2.19, le migrer une fois (sinon le conteneur `mlflow` s'arrête au démarrage, « out-of-date
+database schema ») :
+
+```powershell
+Copy-Item volumes/mlflow/mlflow.db volumes/mlflow/mlflow_v2_sauvegarde.db
+docker compose run --rm mlflow mlflow db upgrade sqlite:///mlflow/mlflow.db
+docker compose up -d mlflow
+```
+
 ### Application en conteneurs (API, interface et serveur MCP)
 
 ```powershell
@@ -298,6 +310,32 @@ docker compose --profile app down         # tout arrêter (les données restent 
 - Le modèle vision-langage reste dans Ollama, sur le PC : `VLM_BACKEND=ollama` dans `.env`. Si le conteneur ne
   le joint pas, lancer Ollama avec `OLLAMA_HOST=0.0.0.0` (réseau privé uniquement).
 - Pour réutiliser les modèles déjà téléchargés : `HF_CACHE_HOST=C:/Users/<vous>/.cache/huggingface` dans `.env`.
+
+### Suivi et retour arrière
+
+**Suivi** : `GET /metrics` (compte du groupe `responsable`, par exemple `resp_01`) donne par route le nombre de
+requêtes, les erreurs serveur, les refus (401, 403, 404, 429), la latence médiane et p95, et le nombre de demandes
+en attente d'approbation. Aucun contenu ni identifiant n'y figure. Compteurs remis à zéro au redémarrage.
+Dans l'interface, l'onglet **« Suivi »** les affiche ; il n'apparaît qu'aux responsables.
+
+```powershell
+$t = (Invoke-RestMethod -Method Post http://127.0.0.1:8000/auth/token -Body @{username="resp_01"; password="resp_01-demo"}).access_token
+Invoke-RestMethod http://127.0.0.1:8000/metrics -Headers @{Authorization="Bearer $t"} | ConvertTo-Json -Depth 5
+```
+
+**Retour arrière** : chaque élément a sa version, qu'on remet à la précédente sans rien reconstruire.
+
+| Élément | Version | Revenir en arrière |
+|---|---|---|
+| Application (API, interface) | `APP_VERSION` (image `maintidoc/app:<version>`) | Construire la nouvelle avec `APP_VERSION=0.2`, garder l'ancienne ; en cas de problème, `APP_VERSION=0.1` dans `.env` puis `docker compose --profile app up -d` |
+| Index vectoriel | `INDEX_VERSION` (collections `maintidoc_text_v1`...) | Indexer la nouvelle version à côté (`INDEX_VERSION=v2`), revenir à `v1` si besoin |
+| Prompts | `ANSWER_PROMPT`, `EVIDENCE_PROMPT` (fichiers `prompts/answer_vN.yaml`...) | Remettre le nom du prompt précédent |
+| Reranker | `RERANKER_MODEL` | `BAAI/bge-reranker-v2-m3` (d'origine) au lieu de `models/reranker_v1` |
+| Code | Git | `git revert <commit>` |
+
+Chaque réponse porte ces versions (champ `versions` : modèle, prompts, reranker, index ; aussi dans les résultats
+d'évaluation) : on sait quelle combinaison l'a produite.
+Avant une mise à jour, sauvegarder `volumes/` et `data/mcp/` (tickets et journal d'audit).
 
 ### Qwen sur un autre PC du réseau local
 
@@ -350,12 +388,14 @@ docs/         sujet, cadrage, étapes, licences, choix techniques
 | Route | Rôle |
 |---|---|
 | `POST /auth/token` | Connexion -> jeton JWT |
+| `POST /auth/logout` | Déconnexion : le jeton est refusé jusqu'à son expiration |
 | `GET /me` | Profil et groupes |
 | `POST /search` | Recherche multimodale (question + photo facultative) -> preuves citables |
 | `POST /ask` | Réponse sourcée par le VLM (nécessite `VLM_BACKEND=ollama`, `qwen` ou `remote`) |
 | `GET /documents/{id}/pdf`, `GET /elements/{uid}/image` | Fichiers, après contrôle d'accès |
 | `POST /agent` | Agent LangGraph : analyse de la photo, réponse sourcée, historique MCP, brouillon de ticket |
 | `POST /agent/{id}/approval` | Approbation humaine (contenu éventuellement modifié) ou refus ; création via MCP |
+| `GET /metrics` | Suivi par route : erreurs, refus, latences, demandes en attente (groupe `responsable`) |
 
 Sans modèle (`VLM_BACKEND=disabled`), `POST /ask` et `POST /agent` renvoient 503 ; `POST /search` fonctionne.
 
@@ -381,4 +421,5 @@ dépôt GitHub.
 - [Schéma du fonctionnement](docs/schema_maintidoc.html) (à ouvrir dans un navigateur)
 - [Licences des composants](docs/licences.md)
 - [Choix techniques et écarts au sujet](docs/choix_techniques.md)
+- [Limites du prototype](docs/limites.md) (ce qui n'est pas mesuré, ce qu'il faudrait en production)
 - [Corpus](data/README.md)

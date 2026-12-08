@@ -29,9 +29,18 @@ def test_application_dans_un_profil_separe():
         assert "profiles" not in COMPOSE["services"][name]
 
 
-def test_ports_de_l_application_limites_a_ce_pc():
-    for name in APP:
-        assert all(p.startswith("127.0.0.1:") for p in COMPOSE["services"][name]["ports"]), name
+def test_tous_les_ports_limites_a_ce_pc():
+    """Infrastructure comprise : Qdrant n'a pas de clé, ouvert sur le réseau il contournerait le filtre par groupe."""
+    for name, service in COMPOSE["services"].items():
+        assert all(p.startswith("127.0.0.1:") for p in service.get("ports", [])), name
+
+
+def test_serveur_mlflow_de_la_version_du_client():
+    lock = (ROOT / "requirements.lock").read_text(encoding="utf-8")
+    client = next(l.split("==")[1].strip() for l in lock.splitlines() if l.startswith("mlflow=="))
+    mlflow = COMPOSE["services"]["mlflow"]
+    assert mlflow["image"].endswith(f":v{client}")
+    assert "mlflow:5000" in mlflow["command"]           # appelé par ce nom depuis le conteneur de l'API
 
 
 def test_api_jointe_aux_services_par_le_reseau_docker():
@@ -51,6 +60,7 @@ def test_aucun_secret_dans_le_compose_ni_dans_l_image():
     assert "JWT_SECRET" not in text and "APPROVAL_SECRET" not in text
     ignored = (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
     assert ".env" in ignored and ".git" in ignored and "volumes" in ignored
+    assert "data/agent" in ignored          # demandes en attente : questions et photos des utilisateurs
 
 
 def test_image_sans_droits_administrateur_et_versions_figees():
@@ -58,3 +68,9 @@ def test_image_sans_droits_administrateur_et_versions_figees():
     assert "\nUSER maintidoc" in dockerfile
     assert "requirements.lock" in dockerfile and "pywin32" in dockerfile     # paquets Windows retirés
     assert "tesseract-ocr-fra" in dockerfile
+
+
+def test_image_de_l_application_versionnee():
+    """Retour arrière : chaque version a son image ; APP_VERSION choisit celle qui tourne."""
+    for name in APP:
+        assert COMPOSE["services"][name]["image"] == "maintidoc/app:${APP_VERSION:-0.1}", name

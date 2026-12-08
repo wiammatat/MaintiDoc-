@@ -12,6 +12,7 @@ venv/
 
 # Données lourdes ou générées
 data/mcp/*.db
+data/agent/
 data/index/
 models/
 mlruns/

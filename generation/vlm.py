@@ -54,7 +54,9 @@ class RemoteVLM:
     def __init__(self, url: str, token: str, timeout: float = 180, client=None, name: str | None = None):
         import httpx
         self.url, self.token, self.timeout = url.rstrip("/"), token, timeout
-        self.client = client or httpx.Client()
+        # Délai fixé sur le client (et non à chaque requête) : un client fourni, comme le TestClient des tests,
+        # garde le sien.
+        self.client = client or httpx.Client(timeout=timeout)
         self.name = name or f"{get_settings().vlm_model} (distant)"
         self.token_log: list[int] = []
 
@@ -71,7 +73,7 @@ class RemoteVLM:
             encoded.append(base64.b64encode(buf.getvalue()).decode())
         try:
             r = self.client.post(f"{self.url}/generate", json={"system": system, "user": user, "images": encoded},
-                                 headers={"Authorization": f"Bearer {self.token}"}, timeout=self.timeout)
+                                 headers={"Authorization": f"Bearer {self.token}"})
         except httpx.HTTPError as e:
             raise VLMUnavailable("Serveur VLM injoignable : serveur arrêté ou adresse incorrecte (VLM_REMOTE_URL) "
                                  f"({type(e).__name__})") from None
