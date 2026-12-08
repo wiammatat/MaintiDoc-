@@ -23,3 +23,5 @@ Data_du_prof
 docs/*.pdf
 .vscode
 .idea
+data/channels
+data_vidore

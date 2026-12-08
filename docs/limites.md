@@ -25,6 +25,7 @@ de projet sont listées à la fin, avec la façon dont elles ont été trouvées
 | Réponses jugées par mots attendus et interdits | Une réponse juste mais formulée autrement échoue | Relecture des échecs à la main | Juge humain sur un échantillon |
 | Vérificateur des citations = même modèle que le générateur (2.5) | Il peut valider ses propres erreurs ; seules les phrases qui citent sont vérifiées | Le taux « soutenu » est rapporté, jamais utilisé comme vérité | Second modèle ou relecture humaine |
 | Fine-tuning : documents des SN-200, SN-400, FL-24, FL-48 vus à l'entraînement (2.24) | Dans `eval.run_retrieval`, leur score est optimiste | Test séparé par document (SN-800, FL-96, 2 procédures) | — |
+| Jeu externe ViDoRe (2.33) : manuels en anglais, questions en français, une partie des manuels | Contrôle sur de vrais documents, mais pas dans la langue du cas d'usage | Mesure par document et par page, jeu séparé | Échantillon de la documentation de l'entreprise |
 | Les scénarios « approuver » créent de vrais tickets | Base MCP modifiée après une évaluation | `generate_corpus.py --mcp-only` la régénère | Base de test séparée |
 
 ## 3. Recherche
@@ -58,6 +59,8 @@ de projet sont listées à la fin, avec la façon dont elles ont été trouvées
 | Révocation des jetons en mémoire (2.30) | Après un redémarrage de l'API, un jeton révoqué redevient valable jusqu'à son expiration | Jeton révoqué à la déconnexion ; durée de 60 min | Liste partagée (Redis) ou jetons courts renouvelés |
 | Pas de HTTPS | Le trafic n'est pas chiffré | Ports publiés sur `127.0.0.1` seulement (2.25) | Proxy inverse avec TLS |
 | Utilisateurs fictifs dans un fichier | Pas d'annuaire d'entreprise | Mots de passe hachés (PBKDF2), groupes relus à chaque requête | SSO / annuaire (LDAP, OIDC) |
+| Messageries (2.32) : messages traités par Telegram, Meta ou Discord | Une vraie documentation sortirait de l'entreprise | Corpus fictif ; passerelle seule exposée ; comptes liés par code ; approbation dans l'interface | Accord de l'entreprise, ou messagerie hébergée en interne |
+| Messageries non essayées avec de vrais comptes | Réglages de Meta ou Discord à valider en conditions réelles | Signatures et formats testés avec des appels simulés | Essai sur un numéro de test Meta et un bot Telegram |
 
 ## 6. Déploiement et dépendances
 

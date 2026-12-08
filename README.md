@@ -349,6 +349,60 @@ Le jeton change à chaque lancement du serveur ; sans lui, le serveur refuse tou
 
 ---
 
+## Messageries et application mobile (facultatif)
+
+Telegram, WhatsApp et Discord passent par une **passerelle** séparée, la seule chose à exposer sur Internet ;
+l'API reste locale. Données fictives uniquement : les messages transitent par ces services. Détails et limites :
+`docs/choix_techniques.md`, section 2.32.
+
+```powershell
+uvicorn api.main:app --port 8000                              # API (terminal 1)
+uvicorn channels.gateway:app --host 127.0.0.1 --port 8010     # passerelle (terminal 2)
+cloudflared tunnel --url http://127.0.0.1:8010                # adresse HTTPS publique temporaire (terminal 3)
+```
+
+| Messagerie | Réglages dans `.env` | Déclaration |
+|---|---|---|
+| Telegram | `TELEGRAM_BOT_TOKEN` (@BotFather), `TELEGRAM_WEBHOOK_SECRET` (valeur aléatoire) | `python -m channels.setup telegram https://<adresse>/telegram` |
+| WhatsApp | `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID` (application Meta, numéro de test) | Console Meta : webhook `https://<adresse>/whatsapp`, champ `messages` |
+| Discord | `DISCORD_PUBLIC_KEY`, `DISCORD_APPLICATION_ID`, `DISCORD_BOT_TOKEN` | Portail Discord : Interactions Endpoint `https://<adresse>/discord`, puis `python -m channels.setup discord` |
+
+Utilisation :
+1. Dans l'interface, onglet Assistant > « Messageries » > **Lier une messagerie** : un code s'affiche (10 min).
+2. Dans la messagerie, envoyer `/lier CODE` (Discord : `/maintidoc question:lier CODE`).
+3. Poser ses questions, avec une photo si besoin ; `/delier` retire la liaison.
+4. Un brouillon de ticket n'est jamais créé depuis la messagerie : l'ouvrir dans l'interface (Assistant >
+   « Demandes en attente »), le relire et l'approuver.
+
+**Messages vocaux** (Telegram, WhatsApp) : `pip install faster-whisper`, puis `VOICE_MODEL=base` (ou `small`) dans
+`.env`. La transcription est locale ; la réponse reste écrite.
+
+**Application mobile** : l'interface est installable sur le téléphone (« Ajouter à l'écran d'accueil »). Sur le
+même réseau privé seulement : `UI_HOST=0.0.0.0` dans `.env`, puis ouvrir `http://<adresse du PC>:7860` sur le
+téléphone. L'installation comme application exige le HTTPS (tunnel), sinon l'interface s'ouvre dans le navigateur.
+
+## Jeu externe ViDoRe (vrais manuels techniques)
+
+Pour mesurer la recherche sur de vrais documents, en plus du corpus synthétique : **ViDoRe v3 industrial**
+(Hugging Face, CC-BY 4.0), des manuels de maintenance publics de l'US Air Force, en anglais, avec des questions en
+français et les pages qui y répondent, annotées par des personnes. Le corpus synthétique et ses scénarios ne
+changent pas : tout va dans `data_vidore/` (non versionné) et dans un index séparé. Détails :
+`docs/choix_techniques.md`, section 2.33.
+
+```powershell
+python scripts/import_vidore.py --liste        # sélection proposée (petit téléchargement)
+python scripts/import_vidore.py                # PDF + metadata.json + scénarios dans data_vidore/ (~600 pages)
+$env:DATA_DIR="data_vidore"; $env:INDEX_VERSION="vidore1"
+python -m pipeline.ingest --no-store
+python -m pipeline.index
+python -m eval.run_retrieval --jeu data_vidore/eval/scenarios_vidore.jsonl
+Remove-Item Env:DATA_DIR, Env:INDEX_VERSION    # revenir au corpus MaintiDoc
+```
+
+Le tableau donne les scores par document (comme pour le corpus MaintiDoc) puis par page. `--pages 300` réduit le
+budget de pages si l'indexation est trop longue. Seule la recherche est évaluée sur ce jeu (pas d'historique MCP
+ni de tickets pour ces équipements).
+
 ## 6. Référence
 
 ### Structure
@@ -395,6 +449,8 @@ docs/         sujet, cadrage, étapes, licences, choix techniques
 | `GET /documents/{id}/pdf`, `GET /elements/{uid}/image` | Fichiers, après contrôle d'accès |
 | `POST /agent` | Agent LangGraph : analyse de la photo, réponse sourcée, historique MCP, brouillon de ticket |
 | `POST /agent/{id}/approval` | Approbation humaine (contenu éventuellement modifié) ou refus ; création via MCP |
+| `GET /agent/pending` | Brouillons de l'utilisateur en attente d'approbation (dont ceux venus d'une messagerie) |
+| `POST /channels/link-code`, `GET /channels/links` | Code de liaison d'une messagerie ; messageries liées |
 | `GET /metrics` | Suivi par route : erreurs, refus, latences, demandes en attente (groupe `responsable`) |
 
 Sans modèle (`VLM_BACKEND=disabled`), `POST /ask` et `POST /agent` renvoient 503 ; `POST /search` fonctionne.

@@ -104,6 +104,24 @@ class Settings(BaseSettings):
     ui_host: str = "127.0.0.1"   # 0.0.0.0 seulement dans un conteneur (port publié sur 127.0.0.1 côté hôte)
     ui_timeout: int = 300                                     # secondes : l'agent peut faire 6 appels au modèle
 
+    # Messageries (channels/) : passerelle séparée de l'API, seule exposée par un tunnel. Tout est vide = désactivé.
+    channels_api_url: str = "http://127.0.0.1:8000"   # l'API MaintiDoc, jointe en local par la passerelle
+    channels_link_minutes: int = 10                    # durée de validité d'un code de liaison
+    telegram_bot_token: SecretStr = SecretStr("")
+    telegram_webhook_secret: SecretStr = SecretStr("")   # en-tête X-Telegram-Bot-Api-Secret-Token
+    whatsapp_access_token: SecretStr = SecretStr("")
+    whatsapp_app_secret: SecretStr = SecretStr("")       # signature X-Hub-Signature-256 des appels de Meta
+    whatsapp_verify_token: SecretStr = SecretStr("")     # vérification du webhook par Meta (hub.verify_token)
+    whatsapp_phone_number_id: str = ""
+    whatsapp_graph_url: str = "https://graph.facebook.com/v21.0"
+    discord_public_key: str = ""                         # clé Ed25519 de l'application (signature des requêtes)
+    discord_application_id: str = ""
+    discord_bot_token: SecretStr = SecretStr("")         # seulement pour enregistrer la commande /maintidoc
+    # Messages vocaux : transcription locale (faster-whisper, facultatif). Vide = messages vocaux refusés.
+    voice_model: str = ""                                # ex. "base" ou "small"
+    voice_language: str = "fr"
+    voice_max_seconds: int = 120
+
     @field_validator("qdrant_path", mode="before")
     @classmethod
     def _empty_path_is_none(cls, v):

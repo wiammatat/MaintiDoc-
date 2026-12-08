@@ -38,3 +38,5 @@ notebooks/notebook*.ipynb
 
 # Qdrant embarqué (profil léger, sans Docker)
 data/qdrant/
+data/channels/
+data_vidore/

@@ -29,4 +29,6 @@ par l'équipe.
 | FastAPI / Gradio | API / interface | MIT / Apache 2.0 | Lu dans les métadonnées du paquet installé le 2026-12-04 | |
 | MLflow (serveur et client 3.18) | Suivi d'expériences | Apache 2.0 | Lu dans les métadonnées du paquet installé le 2026-12-04 | |
 | sentence-transformers, transformers, PyTorch | Chargement des modèles, fine-tuning | Apache 2.0 (PyTorch : BSD et licences compatibles) | Lu dans les métadonnées du paquet installé le 2026-12-04 | |
+| faster-whisper (facultatif) | Transcription des messages vocaux | MIT | À vérifier à l'installation | Non installé par défaut (`pip install faster-whisper`) ; modèles Whisper sous MIT |
 | Corpus MaintiDoc | Documents | Synthétique, généré par le projet | OK | Aucune donnée réelle ni personnelle |
+| ViDoRe v3 industrial (jeu externe, facultatif) | Évaluation sur de vrais manuels | CC-BY 4.0 (jeu) ; documents US Air Force « Distribution Statement A » (diffusion publique) | Lu sur la fiche Hugging Face le 2026-12-08 | Attribution obligatoire : écrite dans `data_vidore/SOURCE.md` ; à citer dans le rapport ; non versionné ni copié dans l'image |

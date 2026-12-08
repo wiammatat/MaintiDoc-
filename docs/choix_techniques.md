@@ -675,6 +675,49 @@ récente », « nouvelle », « en vigueur »... avec « note »), le code chois
 Tests : `tests/test_recency.py` (détection, droits, famille, passages en tête, question ordinaire inchangée).
 Limite : seules les notes de service ont une date d'effet dans le corpus ; « le dernier manuel » n'est pas traité.
 
+### 2.32 Messageries (Telegram, WhatsApp, Discord), messages vocaux et application mobile
+**Hors sujet, ajouté à la demande de l'équipe.** Le sujet prévoit une interface ; ces canaux s'y ajoutent sans
+rien contourner.
+
+| Choix | Raison |
+|---|---|
+| Passerelle séparée (`channels/gateway.py`, port 8010), seule exposée par un tunnel HTTPS | L'API (documents, tickets, suivi) n'est jamais publiée sur Internet |
+| Chaque appel authentifié selon la messagerie avant lecture du contenu : secret Telegram, signature HMAC-SHA256 de Meta, signature Ed25519 de Discord | Un appel forgé est refusé (403 / 401) ; comparaisons à temps constant |
+| Canal désactivé (404) tant que ses réglages sont vides | Rien n'est ouvert par défaut |
+| Compte lié par un code à usage unique, créé dans l'interface (« Lier une messagerie ») puis envoyé (« /lier CODE ») ; 10 min, empreinte seule stockée, 5 essais par minute | Un numéro ou un pseudo ne donne aucun droit ; deviner un code est freiné |
+| L'agent est appelé par l'API locale avec un jeton créé pour la seule demande, puis révoqué | Mêmes droits par groupe, quotas, garde-fous, injections neutralisées et journal que l'interface |
+| Brouillon de ticket jamais approuvé depuis la messagerie : il s'ouvre dans l'interface (« Demandes en attente ») | L'approbation porte sur le contenu exact affiché, comme exigé par le sujet |
+| Telegram : messages privés seulement ; Discord : réponses éphémères (vues du seul demandeur) | Une réponse ne doit pas être lue par un autre membre d'un groupe |
+| Réponse immédiate à la messagerie, traitement en arrière-plan, doublons ignorés | Les messageries renvoient un message resté sans réponse rapide |
+| Messages vocaux transcrits localement (faster-whisper, MIT, facultatif : `VOICE_MODEL`), réponse écrite | Le son ne quitte pas la machine et n'est jamais écrit sur disque |
+| Application mobile : l'interface Gradio installable (PWA, « Ajouter à l'écran d'accueil ») | Même code, mêmes contrôles ; pas de seconde application à maintenir |
+
+**Limites** : les messages transitent par les serveurs de Telegram, Meta ou Discord : acceptable pour ce corpus
+fictif, pas pour une vraie documentation sans l'accord de l'entreprise. Le tunnel public est une surface d'attaque
+(limitée à la passerelle). Pas d'appel vocal en direct ni de réponse parlée. Liaisons gardées en clair (identifiant
+de messagerie ↔ utilisateur) dans `data/channels/liens.db`. Tests : `tests/test_channels.py` (liaison, signatures,
+doublons, jeton révoqué, brouillon non approuvé), `tests/test_ui.py`. Non essayé avec de vrais comptes de messagerie.
+
+### 2.33 Jeu externe : ViDoRe v3 industrial (vrais manuels techniques)
+Le corpus synthétique est régulier et propre ; ses scores sont optimistes (`docs/limites.md`, section 2). Un jeu
+public sert de contrôle sur de vrais documents.
+
+| Choix | Raison |
+|---|---|
+| `vidore/vidore_v3_industrial` (Hugging Face, révision figée dans `scripts/import_vidore.py`) | Manuels de maintenance réels (procédures, schémas, tableaux) ; questions en français ; pages pertinentes annotées par des personnes ; PDF d'origine fournis ; CC-BY 4.0 |
+| Écartés : MMLongBench-Doc, jeux tabulaires de maintenance prédictive | Documents génériques en anglais, ou pas de documents du tout |
+| Sélection des manuels dans un budget de pages (600 par défaut), les plus riches en questions par page ; PDF de plus de 25 Mo ignorés | Indexation raisonnable sur le PC de travail |
+| Seules les questions dont toutes les pages pertinentes sont dans la sélection | Un scénario n'est pas pénalisé pour un document absent |
+| Dossier `data_vidore/` et index `vidore1` séparés (`DATA_DIR`, `INDEX_VERSION`) | Le corpus MaintiDoc, ses scénarios et ses résultats restent inchangés |
+| Même pipeline, même format de métadonnées et de scénarios ; manuels ouverts aux trois groupes | Aucun code propre au jeu dans la recherche |
+| Mesure par page en plus de la mesure par document (`pages_recall@5`, `pages_ndcg@5`, `pages_mrr@10`) | Un manuel fait des dizaines de pages : trouver le bon document ne suffit pas |
+| Questions « image » : réponse dans un schéma, un graphique ou un tableau (`content_type`) | Même répartition texte / image que le jeu MaintiDoc |
+
+**Limites** : documents en anglais, questions en français (recherche multilingue mise à l'épreuve, ce qui n'est
+pas le cas d'usage visé) ; une partie des manuels seulement ; pas d'évaluation de l'agent complet (ni historique
+MCP ni tickets pour ces équipements). Tests : `tests/test_vidore.py` (sélection, conversion, format), sans réseau.
+Non encore lancé sur le jeu complet (à faire sur le PC avec GPU ou Docker).
+
 ## 3. Ajouts non demandés par le sujet
 
 | Ajout | Raison |

@@ -86,6 +86,14 @@ class ApiClient:
         body = {"approved": approved, "title": title, "description": description}
         return self._request("POST", f"/agent/{thread_id}/approval", json=body).json()
 
+    def pending(self) -> list[dict]:
+        """Brouillons de ticket en attente d'approbation (dont ceux préparés depuis une messagerie)."""
+        return self._request("GET", "/agent/pending").json()
+
+    def link_code(self) -> dict:
+        """Code à usage unique pour lier une messagerie : {"code", "expires_in"}."""
+        return self._request("POST", "/channels/link-code").json()
+
     def metrics(self) -> dict:
         """Suivi de l'API (groupe « responsable » seulement : 403 sinon)."""
         return self._request("GET", "/metrics").json()

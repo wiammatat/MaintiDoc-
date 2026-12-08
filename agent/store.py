@@ -70,6 +70,12 @@ class AgentStore:
             self.forget(thread_id)
         return len(old)
 
+    def pending_for(self, user_id: str) -> list[str]:
+        """Demandes en attente d'approbation de cet utilisateur, la plus récente d'abord."""
+        with self._lock:
+            return [r[0] for r in self._db.execute(
+                "SELECT thread_id FROM demandes_en_attente WHERE user_id = ? ORDER BY cree_le DESC", (user_id,))]
+
     def pending_count(self) -> int:
         with self._lock:
             return self._db.execute("SELECT COUNT(*) FROM demandes_en_attente").fetchone()[0]

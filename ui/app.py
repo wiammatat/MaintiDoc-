@@ -204,6 +204,40 @@ def on_search(question: str, image: Image.Image | None, session: dict) -> tuple:
     return search_html(res), gallery
 
 
+def on_pending_list(session: dict) -> tuple:
+    """-> (session, liste déroulante des demandes en attente, message). Les réponses complètes restent en session."""
+    if not session.get("token"):
+        return session, gr.update(choices=[], value=None), notice("warn", "Connectez-vous d'abord.")
+    try:
+        items = make_client(session["token"]).pending()
+    except ApiError as e:
+        return session, gr.update(choices=[], value=None), _error(e, session)
+    session = session | {"pending": {r["thread_id"]: r for r in items}}
+    choices = [((r.get("ticket_draft") or {}).get("title") or r["thread_id"], r["thread_id"]) for r in items]
+    msg = "" if items else notice("muted", "Aucune demande en attente d'approbation.")
+    return session, gr.update(choices=choices, value=choices[0][1] if choices else None), msg
+
+
+def on_pending_open(thread_id: str | None, session: dict) -> tuple:
+    """Charge un brouillon en attente dans la zone d'approbation (mêmes sorties que on_ask)."""
+    r = (session.get("pending") or {}).get(thread_id or "")
+    if not session.get("token") or r is None:
+        return _failed(notice("warn", "Choisissez une demande en attente."), session)
+    return _agent_outputs(make_client(session["token"]), r, session)
+
+
+def on_link_code(session: dict) -> str:
+    if not session.get("token"):
+        return notice("warn", "Connectez-vous d'abord.")
+    try:
+        r = make_client(session["token"]).link_code()
+    except ApiError as e:
+        return _error(e, session)
+    minutes = max(1, r["expires_in"] // 60)
+    return notice("ok", f"Envoyez « /lier {r['code']} » à MaintiDoc depuis Telegram, WhatsApp ou Discord "
+                        f"(commande /maintidoc). Code valable {minutes} min, utilisable une fois.")
+
+
 def is_supervisor(session: dict) -> bool:
     return SUPERVISOR_GROUP in ((session.get("user") or {}).get("groupes") or [])
 
@@ -279,6 +313,18 @@ def build_ui() -> gr.Blocks:
                             open_tickets = gr.Dataframe(label="Tickets ouverts", interactive=False, wrap=True)
                         with gr.Accordion("Traçabilité", open=False):
                             trace = gr.HTML(padding=True)
+                        with gr.Accordion("Demandes en attente (dont messageries)", open=False):
+                            gr.Markdown("Brouillons préparés plus tôt, ici ou depuis une messagerie : ils ne "
+                                        "s'approuvent que dans cette interface.")
+                            with gr.Row():
+                                pending_list = gr.Dropdown(label="Brouillon", choices=[], scale=3)
+                                pending_refresh = gr.Button("Actualiser", size="sm", scale=0, min_width=110)
+                                pending_open = gr.Button("Ouvrir", size="sm", variant="primary", scale=0,
+                                                         min_width=110)
+                            pending_msg = gr.HTML(padding=True)
+                        with gr.Accordion("Messageries (Telegram, WhatsApp, Discord)", open=False):
+                            link_btn = gr.Button("Lier une messagerie", size="sm")
+                            link_msg = gr.HTML(padding=True)
 
             with gr.Tab("Recherche documentaire"):
                 gr.Markdown("Recherche directe dans les manuels et procédures autorisés pour votre profil : "
@@ -309,6 +355,9 @@ def build_ui() -> gr.Blocks:
             lambda: (EMPTY_RESULT, "", None, "", None), outputs=[result, question, photo, trace, pdfs]).then(
             on_tabs, [session], metrics_tab)
         m_btn.click(on_metrics, [session], [m_summary, m_table])
+        pending_refresh.click(on_pending_list, [session], [session, pending_list, pending_msg])
+        pending_open.click(on_pending_open, [pending_list, session], agent_out)
+        link_btn.click(on_link_code, [session], link_msg)
         ask_btn.click(on_ask, [question, photo, session], agent_out)
         question.submit(on_ask, [question, photo, session], agent_out)
         clear_btn.click(lambda: ("", None, EMPTY_RESULT, gr.update(visible=False), None),
@@ -322,4 +371,5 @@ def build_ui() -> gr.Blocks:
 
 if __name__ == "__main__":
     # 127.0.0.1 : pas d'exposition sur le réseau ; share=False : pas de lien public Gradio.
-    build_ui().queue().launch(server_name=get_settings().ui_host, server_port=7860, share=False)
+    # pwa=True : installable comme application sur le téléphone (« Ajouter à l'écran d'accueil »), voir README.
+    build_ui().queue().launch(server_name=get_settings().ui_host, server_port=7860, share=False, pwa=True)

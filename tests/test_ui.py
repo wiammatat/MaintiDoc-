@@ -197,3 +197,24 @@ def test_deconnexion_revoque_le_jeton(ui):
     with pytest.raises(ApiError) as e:
         ApiClient(token=token, http=TestClient(app)).me()             # une copie du jeton ne sert plus à rien
     assert e.value.status == 401
+
+
+# --- Demandes en attente et liaison d'une messagerie
+
+def test_brouillon_en_attente_ouvert_dans_l_interface(ui):
+    tech = login(ui)
+    ui.on_ask(QUESTION, None, tech)                                   # comme un brouillon venu d'une messagerie
+    fresh = login(ui)                                                 # nouvelle session : pas de thread en cours
+    session, dropdown, msg = ui.on_pending_list(fresh)
+    assert dropdown["choices"] and msg == ""
+    out = ui.on_pending_open(dropdown["value"], session)
+    assert out[5]["visible"] is True and out[6]                       # zone d'approbation affichée, titre rempli
+    autre = login(ui, "tech_s02")
+    assert ui.on_pending_list(autre)[1]["choices"] == []              # jamais les brouillons d'un autre
+
+
+def test_code_de_liaison_affiche(ui, monkeypatch):
+    import api.main as api_main
+    from channels.links import LinkStore
+    monkeypatch.setattr(api_main, "get_links", lambda: LinkStore(None))
+    assert "/lier " in ui.on_link_code(login(ui))

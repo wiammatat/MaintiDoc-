@@ -33,6 +33,7 @@ from common.access import User, authenticate, can_access
 from common.config import get_settings
 from agent.graph import build_agent
 from agent.store import AgentStore, default_store
+from channels.links import LinkStore, default_links
 from agent.mcp_client import MCPClient, StdioMCPClient
 from generation.answer import answer
 from generation.schema import Answer
@@ -149,6 +150,12 @@ def get_store() -> AgentStore:
     store = default_store()
     store.purge_expired()
     return store
+
+
+@lru_cache
+def get_links() -> LinkStore:
+    """Liaisons des messageries (data/channels/liens.db), partagées avec la passerelle (channels/gateway.py)."""
+    return default_links()
 
 
 # --------------------------------------------------------------------------- validation des entrées
@@ -362,6 +369,35 @@ def agent_route(request: Request, user: ModelUser, question: Annotated[str, Form
     else:
         store.forget(thread_id)        # demande terminée : question et photo ne sont pas conservées
     return _agent_response(thread_id, values, pending=pending)
+
+
+@app.get("/agent/pending", response_model=list[AgentResponse])
+def pending_route(user: CurrentUser, vlm: VLM | None = Depends(get_optional_vlm),
+                  mcp: MCPClient = Depends(get_mcp)) -> list[AgentResponse]:
+    """Brouillons de ticket de l'utilisateur en attente d'approbation, y compris ceux préparés depuis une
+    messagerie : ils s'approuvent ici, où le contenu exact est affiché. Ceux des autres ne sont jamais listés."""
+    store = get_store()
+    store.purge_expired()
+    agent = build_agent(vlm, mcp, get_search_fn(), store.checkpointer)
+    out = []
+    for thread_id in store.pending_for(user.user_id):
+        state = agent.get_state({"configurable": {"thread_id": thread_id}})
+        if state.values and state.next and state.values.get("user_id") == user.user_id:
+            out.append(_agent_response(thread_id, state.values, pending=True))
+    return out
+
+
+@app.post("/channels/link-code")
+def link_code(user: CurrentUser) -> dict:
+    """Code à usage unique pour lier un compte de messagerie (« /lier CODE ») à l'utilisateur connecté."""
+    code, ttl = get_links().create_code(user.user_id)
+    return {"code": code, "expires_in": ttl}
+
+
+@app.get("/channels/links")
+def channel_links(user: CurrentUser) -> list[dict]:
+    """Messageries liées à l'utilisateur connecté (sans l'identifiant du compte)."""
+    return [{"canal": canal, "lie_le": lie_le} for canal, lie_le in get_links().links_of(user.user_id)]
 
 
 @app.post("/agent/{thread_id}/approval", response_model=AgentResponse)
